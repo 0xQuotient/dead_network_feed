@@ -240,10 +240,25 @@ def outlet_key(domain):
     return p[-2] if len(p) >= 2 else domain
 
 
-def source_line(domain, kinds):
-    """'Source: Government · cisa.gov'. Type comes from sources.txt (domain suffix), default News Outlet."""
-    kind = next((k for suffix, k in kinds if domain.endswith(suffix)), "News Outlet")
-    return f"Source: {kind} · {domain}"
+def source_kind(domain, kinds):
+    """Government, Wire, Trade Press... from sources.txt (domain suffix), default News Outlet."""
+    return next((k for suffix, k in kinds if domain.endswith(suffix)), "News Outlet")
+
+
+LANE_ICON = {"security": "🛡", "crypto": "🪙", "ai": "🤖", "tech": "💻"}
+
+
+def message(headline, link, lane, source_text, big=0):
+    """Returns (text, preview_url). Layout:
+        🛡 <b>Headline</b>            (🔥 BIG STORY · N sources on top for big stories)
+        📰 Trade Press · bleepingcomputer.com
+        🔗 Read article
+    plus a preview card when the link is the publisher's own (not a Google News redirect)."""
+    top = f"🔥 <b>BIG STORY · {big} sources</b>\n" if big else ""
+    text = (f"{top}{LANE_ICON.get(lane, '📌')} <b>{html.escape(headline)}</b>\n"
+            f"📰 {html.escape(source_text)}\n"
+            f'🔗 <a href="{html.escape(link)}">Read article</a>')
+    return text, ("" if "news.google.com" in link else link)
 
 
 def train(pos, neg):
@@ -263,15 +278,17 @@ def train(pos, neg):
 
 # ---------- telegram ----------
 
-def send(chat_id, text, thread=""):
+def send(chat_id, text, thread="", preview=""):
+    """preview = an article URL to show as a preview card (Google News links can't preview: they
+    only redirect, and the real address is encoded)."""
     chat_id = MIGRATED.get(str(chat_id), chat_id)
-    fields = {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
-              "link_preview_options": json.dumps({"is_disabled": True})}
+    opts = {"url": preview, "prefer_large_media": True} if preview else {"is_disabled": True}
+    fields = {"chat_id": chat_id, "text": text, "parse_mode": "HTML", "link_preview_options": json.dumps(opts)}
     if thread:
         fields["message_thread_id"] = thread
     where = f"topic {thread}" if thread else ("owner" if OWNER and str(chat_id) == str(OWNER) else "General")
     plain = re.sub(r"<[^>]+>", "", text).split("\n")
-    first_line = f"{plain[0]}: {plain[1]}" if plain[0].startswith("Big story") and len(plain) > 1 else plain[0]
+    first_line = f"{plain[0]}: {plain[1]}" if "BIG STORY" in plain[0] and len(plain) > 1 else plain[0]
     if DRY:
         print(f"[dry] {where}: {html.unescape(text)}\n")
         return True
@@ -463,17 +480,16 @@ def run_once():
         dbg("capped  ", c[2])
     for kind, s, i, lane in sorted(chosen, key=lambda c: c[2]["ts"] or now):
         if kind == "new":
-            msg = (f'<a href="{html.escape(i["link"])}">{html.escape(i["head"])}</a>\n'
-                   f'{html.escape(source_line(i["dom"], kinds))}')
+            msg, card = message(i["head"], i["link"], lane, f'{source_kind(i["dom"], kinds)} · {i["dom"]}')
             thread = topics[lane][0]
-            send(TARGET, msg, thread)
+            send(TARGET, msg, thread, card)
             if thread and (lane in CROSSPOST or any(k in i["text"] for k in priority)):
-                send(TARGET, msg)  # General also gets security and priority stories
+                send(TARGET, msg, "", card)  # General also gets security and priority stories
         else:
-            first = s["links"][0][1]
-            srcs = " · ".join(f'<a href="{html.escape(l)}">{html.escape(d)}</a>' for d, l in s["links"])
-            send(TARGET, f'<b>Big story · {len(s["outlets"])} sources</b>\n'
-                         f'<a href="{html.escape(first)}">{html.escape(s["title"])}</a>\n{srcs}')
+            # Read/preview the publisher's own link when one exists (Google News links can't preview).
+            link = next((l for _, l in s["links"] if "news.google.com" not in l), s["links"][0][1])
+            msg, card = message(s["title"], link, s["lane"], ", ".join(d for d, _ in s["links"]), len(s["outlets"]))
+            send(TARGET, msg, "", card)
 
     if broken and OWNER:
         send(OWNER, f"{len(broken)} feed(s) have been failing for a while (wrong address or blocked):\n"
