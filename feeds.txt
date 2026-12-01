@@ -1,6 +1,14 @@
-# One feed URL per line. Lines starting with # are ignored. 7-10 sources.
-https://www.bleepingcomputer.com/feed/
-https://feeds.feedburner.com/TheHackersNews
-https://krebsonsecurity.com/feed/
-https://isc.sans.edu/rssfeed.xml
-# add 3-6 more below (e.g. a crypto-security source, Schneier, Dark Reading)
+# One feed per line:  topic | mode | url
+#   topic = a name from topics.txt, or just a bare url to auto-route by keywords
+#   mode  = all     post everything from this feed (use for trusted, niche sources)
+#           filter  post only items matching that topic's keywords (use for broad sources)
+# Cybersecurity is the core. Add more sources below, by lane.
+
+security | all | https://www.bleepingcomputer.com/feed/
+security | all | https://feeds.feedburner.com/TheHackersNews
+security | all | https://krebsonsecurity.com/feed/
+security | all | https://isc.sans.edu/rssfeed.xml
+
+# Examples to add once verified (broad sources use filter):
+# crypto | filter | https://news.google.com/rss/search?q=crypto+hack&hl=en&gl=US&ceid=US:en
+# ai     | filter | https://news.google.com/rss/search?q=openai+OR+nvidia&hl=en&gl=US&ceid=US:en
