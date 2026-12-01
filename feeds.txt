@@ -19,7 +19,6 @@ security | all | https://www.helpnetsecurity.com/feed/
 security | all | https://arstechnica.com/security/feed/
 security | all | https://www.cyberscoop.com/feed/
 security | all | https://www.infosecurity-magazine.com/rss/news/
-security | all | https://www.databreaches.net/feed/
 security | all | https://www.wired.com/feed/category/security/latest/rss
 security | all | https://techcrunch.com/category/security/feed/
 security | all | https://www.hackread.com/feed/
@@ -75,7 +74,6 @@ tech | filter | https://news.google.com/rss/search?q=site:reuters.com+technology
 # ---- markets, regulation, geopolitics (tech-relevant) ----
 tech | all | https://www.sec.gov/news/pressreleases.rss
 tech | filter | https://www.cnbc.com/id/19854910/device/rss/rss.html
-tech | filter | https://finance.yahoo.com/news/rssindex
 tech | filter | http://feeds.marketwatch.com/marketwatch/topstories/
 tech | filter | https://www.federalreserve.gov/feeds/press_all.xml
 tech | filter | https://feeds.bbci.co.uk/news/business/rss.xml
@@ -85,6 +83,3 @@ tech | filter | https://feeds.bbci.co.uk/news/world/rss.xml
 security | filter | https://www.justice.gov/news/rss?type=press_release
 security | all | https://www.fbi.gov/feeds/fbi-in-the-news/rss.xml
 security | all | https://www.nist.gov/news-events/news/rss.xml
-crypto | filter | https://ofac.treasury.gov/recent-actions/rss
-tech | filter | https://www.ftc.gov/feeds/press-release.xml
-tech | filter | https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K&output=atom

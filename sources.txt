@@ -34,7 +34,7 @@ dlnews.com | Trade Press
 
 # Independent: individual or small independent reporters
 krebsonsecurity.com | Independent
-databreaches.net | Independent
+#databreaches.net | Independent
 
 # Research and databases
 isc.sans.edu | Research

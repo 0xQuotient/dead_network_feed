@@ -45,7 +45,7 @@ STOP = set("the and for with that this from have has had are was were will its i
 
 def fetch(url, cache):
     """Return feed bytes, or None if unchanged since last check (HTTP 304)."""
-    headers = {"User-Agent": "dead-network-feed/1.0"}
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; DeadNetworkFeed/1.0)"}
     c = cache.get(url, {})
     if c.get("etag"):
         headers["If-None-Match"] = c["etag"]
