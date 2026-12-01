@@ -80,3 +80,11 @@ tech | filter | http://feeds.marketwatch.com/marketwatch/topstories/
 tech | filter | https://www.federalreserve.gov/feeds/press_all.xml
 tech | filter | https://feeds.bbci.co.uk/news/business/rss.xml
 tech | filter | https://feeds.bbci.co.uk/news/world/rss.xml
+
+# ---- official sources (.gov items are labeled [Official]). URLs not yet tested. ----
+security | filter | https://www.justice.gov/news/rss?type=press_release
+security | all | https://www.fbi.gov/feeds/fbi-in-the-news/rss.xml
+security | all | https://www.nist.gov/news-events/news/rss.xml
+crypto | filter | https://ofac.treasury.gov/recent-actions/rss
+tech | filter | https://www.ftc.gov/feeds/press-release.xml
+tech | filter | https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K&output=atom

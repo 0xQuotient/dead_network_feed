@@ -126,6 +126,11 @@ def source_of(link, title):
     return host
 
 
+def official(link):
+    """Items from .gov sites are primary records, so label them."""
+    return urllib.parse.urlparse(link).netloc.lower().endswith(".gov")
+
+
 def send(chat_id, text, thread=""):
     fields = {"chat_id": chat_id, "text": text}
     if thread:
@@ -225,9 +230,10 @@ def run_once():
                 thread = topics[name][0]
                 if not thread and name not in CROSSPOST:
                     continue  # lane has no topic yet: don't dump it into General
-                send(TARGET, f"{title}\n{link}", thread)
+                label = "[Official] " if official(link) else ""
+                send(TARGET, f"{label}{title}\n{link}", thread)
                 if thread and (big or name in CROSSPOST):  # General gets security + priority stories
-                    send(TARGET, f"{title}\n{link}")
+                    send(TARGET, f"{label}{title}\n{link}")
                 if big and OWNER:
                     send(OWNER, f"Priority story posted:\n{title}\n{link}\n\nAdd your take?")
             else:
