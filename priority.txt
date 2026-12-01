@@ -1,0 +1,7 @@
+# Big stories: also posted to General and pinged to you. One keyword per line.
+zero-day
+major breach
+exchange hack
+nvidia
+outage
+sanctions

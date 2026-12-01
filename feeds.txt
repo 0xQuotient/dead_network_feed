@@ -1,0 +1,6 @@
+# One feed URL per line. Lines starting with # are ignored. 7-10 sources.
+https://www.bleepingcomputer.com/feed/
+https://feeds.feedburner.com/TheHackersNews
+https://krebsonsecurity.com/feed/
+https://isc.sans.edu/rssfeed.xml
+# add 3-6 more below (e.g. a crypto-security source, Schneier, Dark Reading)

@@ -1,0 +1,7 @@
+# name | thread_id | keywords (comma separated, case-insensitive, matched in title + summary)
+# First matching line wins. Blank thread_id = posts to General until you create the topic
+# and paste its id. Items matching no line are dropped.
+security | | ransomware, breach, zero-day, exploit, phishing, malware, vulnerability, hacker, cyberattack, social engineering, data leak
+crypto | | bitcoin, ethereum, crypto, defi, wallet, stablecoin, sec, etf, exchange, token
+ai | | openai, anthropic, nvidia, llm, chatgpt, gemini, ai model, chip, gpu, export controls
+tech | | apple, google, microsoft, meta, linux, open source, startup, semiconductor, cloud
