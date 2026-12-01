@@ -6,6 +6,8 @@ First run only records what's already published (no posts), so the chat isn't fl
 """
 import json
 import os
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -21,16 +23,29 @@ TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TARGET = os.environ.get("TARGET_CHAT_ID", "")
 OWNER = os.environ.get("OWNER_CHAT_ID", "")
 DRY = os.environ.get("DRY_RUN") == "1"
+LOOP = int(os.environ.get("LOOP_SECONDS", "0") or 0)  # >0 = run forever, checking every N seconds
 CROSSPOST_ALL = os.environ.get("CROSSPOST_ALL") == "1"  # every article also goes to General
 
 FEEDS_FILE = Path(os.environ.get("FEEDS_FILE", "feeds.txt"))
 SEEN_FILE = Path(os.environ.get("SEEN_FILE", "seen.json"))
 
 
-def fetch(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "dead-network-feed/1.0"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return r.read()
+def fetch(url, cache):
+    """Return feed bytes, or None if unchanged since last check (HTTP 304)."""
+    headers = {"User-Agent": "dead-network-feed/1.0"}
+    c = cache.get(url, {})
+    if c.get("etag"):
+        headers["If-None-Match"] = c["etag"]
+    if c.get("lm"):
+        headers["If-Modified-Since"] = c["lm"]
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
+            cache[url] = {"etag": r.headers.get("ETag", ""), "lm": r.headers.get("Last-Modified", "")}
+            return r.read()
+    except urllib.error.HTTPError as e:
+        if e.code == 304:
+            return None
+        raise
 
 
 def parse(xml_bytes):
@@ -78,9 +93,10 @@ def send(chat_id, text, thread=""):
     data = urllib.parse.urlencode(fields).encode()
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
     urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=30).read()
+    time.sleep(1.1)  # stay under Telegram's per-group rate limit
 
 
-def main():
+def run_once():
     if not DRY and not (TOKEN and TARGET):
         raise SystemExit("Set TELEGRAM_BOT_TOKEN and TARGET_CHAT_ID")
 
@@ -92,6 +108,7 @@ def main():
     topics = load_topics()
     priority = [k.lower() for k in lines(PRIORITY_FILE)] if PRIORITY_FILE.exists() else []
     state = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
+    cache = state.get("etags", {}) if LOOP else {}
     seen = state.get("ids", [])
     seen_set = set(seen)
     first_run = not state.get("seeded")
@@ -99,7 +116,8 @@ def main():
     new_items = []
     for url in feeds:
         try:
-            items = parse(fetch(url))
+            data = fetch(url, cache)
+            items = parse(data) if data else []
         except Exception as e:  # one bad feed shouldn't stop the rest
             print(f"skip {url}: {e}")
             continue
@@ -123,8 +141,23 @@ def main():
                 if OWNER:
                     send(OWNER, f"Big story posted:\n{title}\n{link}\n\nAdd your take?")
 
-    SEEN_FILE.write_text(json.dumps({"seeded": True, "ids": seen[-KEEP_SEEN:]}))
+    out = {"seeded": True, "ids": seen[-KEEP_SEEN:]}
+    if LOOP:
+        out["etags"] = cache
+    SEEN_FILE.write_text(json.dumps(out))
     print(f"first_run={first_run} new={len(new_items)}")
+
+
+def main():
+    if not LOOP:
+        run_once()
+        return
+    while True:  # always-on mode: one bad cycle never stops the bot
+        try:
+            run_once()
+        except Exception as e:
+            print(f"cycle error: {e}")
+        time.sleep(LOOP)
 
 
 if __name__ == "__main__":
