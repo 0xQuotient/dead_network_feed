@@ -1,8 +1,47 @@
-# domain suffix | type shown in the "Source:" line. Anything not listed shows as Media.
-# This only describes what kind of source it is. It does not rate it.
+# domain suffix (or outlet name) | type shown in the "Source:" line.
+# Anything not listed shows as "News outlet". This describes the KIND of source. It does not rate it.
+# Types: Government, Wire, Trade press, Company, Independent, Research, Database, News outlet
+
+# Government: primary/official records
 .gov | Government
 .gov.uk | Government
 europa.eu | Government
+
+# Wire: news agencies that sell reporting to other outlets
+reuters | Wire
+reuters.com | Wire
+apnews.com | Wire
+
+# Trade press: publications serving one industry (security, crypto)
+bleepingcomputer.com | Trade press
+thehackernews.com | Trade press
+securityweek.com | Trade press
+darkreading.com | Trade press
+theregister.com | Trade press
+therecord.media | Trade press
+helpnetsecurity.com | Trade press
+cyberscoop.com | Trade press
+infosecurity-magazine.com | Trade press
+csoonline.com | Trade press
+hackread.com | Trade press
+securityaffairs.com | Trade press
+cybernews.com | Trade press
+coindesk.com | Trade press
+cointelegraph.com | Trade press
+theblock.co | Trade press
+decrypt.co | Trade press
+dlnews.com | Trade press
+
+# Independent: individual or small independent reporters
+krebsonsecurity.com | Independent
+databreaches.net | Independent
+
+# Research and databases
+isc.sans.edu | Research
+sans.org | Research
+exploit-db.com | Database
+
+# Company: published by the company itself (primary, self-published)
 microsoft.com | Company
 cloudflare.com | Company
 sophos.com | Company
@@ -15,4 +54,3 @@ googleprojectzero.blogspot.com | Company
 openai.com | Company
 huggingface.co | Company
 chainalysis.com | Company
-exploit-db.com | Database
