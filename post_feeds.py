@@ -33,6 +33,7 @@ CROSSPOST = {t.strip() for t in os.environ.get("CROSSPOST_TOPICS", "security").s
 
 FEEDS_FILE = Path(os.environ.get("FEEDS_FILE", "feeds.txt"))
 SEEN_FILE = Path(os.environ.get("SEEN_FILE", "seen.json"))
+SOURCES_FILE = Path(os.environ.get("SOURCES_FILE", "sources.txt"))
 TOPICS_FILE = Path(os.environ.get("TOPICS_FILE", "topics.txt"))
 PRIORITY_FILE = Path(os.environ.get("PRIORITY_FILE", "priority.txt"))
 BLOCK_FILE = Path(os.environ.get("BLOCK_FILE", "blocklist.txt"))
@@ -126,9 +127,20 @@ def source_of(link, title):
     return host
 
 
-def official(link):
-    """Items from .gov sites are primary records, so label them."""
-    return urllib.parse.urlparse(link).netloc.lower().endswith(".gov")
+def source_line(link, title, kinds):
+    """'Source: Government · cisa.gov'. Type comes from sources.txt (domain suffix), default Media."""
+    host = urllib.parse.urlparse(link).netloc.lower().removeprefix("www.")
+    kind = next((k for suffix, k in kinds if host.endswith(suffix)), "Media")
+    return f"Source: {kind} · {source_of(link, title)}"
+
+
+def load_kinds():
+    out = []
+    if SOURCES_FILE.exists():
+        for l in lines(SOURCES_FILE):
+            suffix, kind = [x.strip() for x in l.split("|", 1)]
+            out.append((suffix.lower(), kind))
+    return sorted(out, key=lambda x: -len(x[0]))  # most specific suffix first
 
 
 def send(chat_id, text, thread=""):
@@ -150,6 +162,7 @@ def run_once():
 
     feeds = load_feeds()
     topics = load_topics()
+    kinds = load_kinds()
     blocked = [b.lower() for b in lines(BLOCK_FILE)] if BLOCK_FILE.exists() else []
     priority = [k.lower() for k in lines(PRIORITY_FILE)] if PRIORITY_FILE.exists() else []
     state = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
@@ -230,10 +243,10 @@ def run_once():
                 thread = topics[name][0]
                 if not thread and name not in CROSSPOST:
                     continue  # lane has no topic yet: don't dump it into General
-                label = "[Official] " if official(link) else ""
-                send(TARGET, f"{label}{title}\n{link}", thread)
+                msg = f"{title}\n{link}\n{source_line(link, title, kinds)}"
+                send(TARGET, msg, thread)
                 if thread and (big or name in CROSSPOST):  # General gets security + priority stories
-                    send(TARGET, f"{label}{title}\n{link}")
+                    send(TARGET, msg)
                 if big and OWNER:
                     send(OWNER, f"Priority story posted:\n{title}\n{link}\n\nAdd your take?")
             else:

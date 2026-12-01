@@ -1,0 +1,18 @@
+# domain suffix | type shown in the "Source:" line. Anything not listed shows as Media.
+# This only describes what kind of source it is. It does not rate it.
+.gov | Government
+.gov.uk | Government
+europa.eu | Government
+microsoft.com | Company
+cloudflare.com | Company
+sophos.com | Company
+paloaltonetworks.com | Company
+talosintelligence.com | Company
+withgoogle.com | Company
+blog.google | Company
+malwarebytes.com | Company
+googleprojectzero.blogspot.com | Company
+openai.com | Company
+huggingface.co | Company
+chainalysis.com | Company
+exploit-db.com | Database
