@@ -37,8 +37,9 @@ from pathlib import Path
 MAX_POSTS_PER_RUN = 15
 MAX_AGE = float(os.environ.get("MAX_AGE_HOURS", "12")) * 3600
 STORY_HOURS = 24
-PROMOTE_AT = {"security": 3}         # different outlets needed for a Big story...
-PROMOTE_DEFAULT = 6                  # ...in the other topics
+PROMOTE_AT = {"security": 5}         # different outlets needed for a Big story...
+PROMOTE_DEFAULT = 8                  # ...in the other topics
+MAX_BIG_PER_DAY = 3                  # Big stories are rare on purpose: no alert fatigue
 SAME_TITLE, SAME_TEXT = 0.40, 0.33   # similarity (rare words weigh more) that means "same story"
 LANE_STRONG, LANE_WEAK = 3.0, 1.0    # model score: strong passes alone, weak also needs a keyword
 MIN_TRAIN = 50                       # items a topic's "all" feeds must supply before its model is used
@@ -248,17 +249,33 @@ def source_kind(domain, kinds):
 LANE_ICON = {"security": "🛡", "crypto": "🪙", "ai": "🤖", "tech": "💻"}
 
 
-def message(headline, link, lane, source_text, big=0):
-    """Returns (text, preview_url). Layout:
-        🛡 <b>Headline</b>            (🔥 BIG STORY · N sources on top for big stories)
-        📰 Trade Press · bleepingcomputer.com
+def summarize(desc, headline, limit=220):
+    """First sentence or two of the feed's own summary, or "" if it has none worth showing."""
+    t = re.sub(r"\s*(\[\.\.\.\]|\[…\]|Read more.*|Continue reading.*)$", "", clean(desc)).strip()
+    if len(t) < 40 or t.lower().startswith(headline.lower()[:40]):
+        return ""  # missing, or just the headline again (Google News)
+    if len(t) <= limit:
+        return t
+    cut = t[:limit]
+    end = max(cut.rfind(". "), cut.rfind("? "), cut.rfind("! "))
+    return cut[:end + 1] if end > 80 else cut.rsplit(" ", 1)[0] + "…"
+
+
+def message(headline, summary, link, lane, domain, kind, outlets=0):
+    """Every post has the same shape:
+        🛡 <b>Headline</b>
+        Short summary (when the feed gives one)
+        🌐 bleepingcomputer.com
+        🏷 Trade Press
         🔗 Read article
-    plus a preview card when the link is the publisher's own (not a Google News redirect)."""
-    top = f"🔥 <b>BIG STORY · {big} sources</b>\n" if big else ""
-    text = (f"{top}{LANE_ICON.get(lane, '📌')} <b>{html.escape(headline)}</b>\n"
-            f"📰 {html.escape(source_text)}\n"
-            f'🔗 <a href="{html.escape(link)}">Read article</a>')
-    return text, ("" if "news.google.com" in link else link)
+    A Big story adds one line on top: 🔥 BIG STORY · covered by N outlets."""
+    lines = [f"🔥 <b>BIG STORY</b> · covered by {outlets} outlets"] if outlets else []
+    lines.append(f"{LANE_ICON.get(lane, '📌')} <b>{html.escape(headline)}</b>")
+    if summary:
+        lines.append(html.escape(summary))
+    lines += [f"🌐 {html.escape(domain)}", f"🏷 {html.escape(kind)}",
+              f'🔗 <a href="{html.escape(link)}">Read article</a>']
+    return "\n".join(lines)
 
 
 def train(pos, neg):
@@ -278,17 +295,15 @@ def train(pos, neg):
 
 # ---------- telegram ----------
 
-def send(chat_id, text, thread="", preview=""):
-    """preview = an article URL to show as a preview card (Google News links can't preview: they
-    only redirect, and the real address is encoded)."""
+def send(chat_id, text, thread=""):
     chat_id = MIGRATED.get(str(chat_id), chat_id)
-    opts = {"url": preview, "prefer_large_media": True} if preview else {"is_disabled": True}
-    fields = {"chat_id": chat_id, "text": text, "parse_mode": "HTML", "link_preview_options": json.dumps(opts)}
+    fields = {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
+              "link_preview_options": json.dumps({"is_disabled": True})}  # no cards: every post looks the same
     if thread:
         fields["message_thread_id"] = thread
     where = f"topic {thread}" if thread else ("owner" if OWNER and str(chat_id) == str(OWNER) else "General")
     plain = re.sub(r"<[^>]+>", "", text).split("\n")
-    first_line = f"{plain[0]}: {plain[1]}" if "BIG STORY" in plain[0] and len(plain) > 1 else plain[0]
+    first_line = f"BIG STORY: {plain[1]}" if "BIG STORY" in plain[0] and len(plain) > 1 else plain[0]
     if DRY:
         print(f"[dry] {where}: {html.unescape(text)}\n")
         return True
@@ -340,6 +355,7 @@ def run_once():
     seeded = set(state.get("feeds", []))
     stories = [s for s in state.get("stories", []) if now - s["ts"] < STORY_HOURS * 3600]
     fails = state.get("fails", {})
+    big_times = [t for t in state.get("big_times", []) if now - t < 86400]
 
     results = fetch_all(feeds)
     broken, rows, new_feeds = [], [], set()  # rows: (feed, item) for every item fetched
@@ -365,6 +381,7 @@ def run_once():
             i["tt"] = {w[:5] for w in head_words}
             i["xt"] = {w[:5] for w in i["words"]}
             i["text"] = f"{i['head']} {desc}".lower()
+            i["summary"] = summarize(i["desc"], i["head"])
             rows.append((feed, i))
 
     # Word rarity (last 7 days of everything fetched) and one relevance model per topic (last 30 days).
@@ -453,15 +470,18 @@ def run_once():
             if len(best["members"]) < 4:  # a story is matched against its first few reports only
                 best["members"].append([" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))])
                 vecs[id(best)].append(v)
+            if not best.get("summary") and i["summary"]:
+                best["summary"] = i["summary"]  # a later report may carry the summary the first lacked
             if len(best["links"]) < 5:
                 best["links"].append([i["dom"], i["link"]])
             need = PROMOTE_AT.get(best["lane"], PROMOTE_DEFAULT)
             if len(best["outlets"]) >= need and not best["promoted"]:
                 best["promoted"] = True
-                if not silent:
+                if not silent and len(big_times) < MAX_BIG_PER_DAY:
+                    big_times.append(now)
                     candidates[id(best)] = ("big", best, i, best["lane"])
             continue
-        s = {"ts": now, "lane": lane, "title": i["head"], "outlets": [okey], "promoted": False,
+        s = {"ts": now, "lane": lane, "title": i["head"], "summary": i["summary"], "outlets": [okey], "promoted": False,
              "members": [[" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))]], "links": [[i["dom"], i["link"]]]}
         stories.append(s)
         vecs[id(s)] = [v]
@@ -480,23 +500,23 @@ def run_once():
         dbg("capped  ", c[2])
     for kind, s, i, lane in sorted(chosen, key=lambda c: c[2]["ts"] or now):
         if kind == "new":
-            msg, card = message(i["head"], i["link"], lane, f'{source_kind(i["dom"], kinds)} · {i["dom"]}')
+            msg = message(i["head"], i["summary"], i["link"], lane, i["dom"], source_kind(i["dom"], kinds))
             thread = topics[lane][0]
-            send(TARGET, msg, thread, card)
+            send(TARGET, msg, thread)
             if thread and (lane in CROSSPOST or any(k in i["text"] for k in priority)):
-                send(TARGET, msg, "", card)  # General also gets security and priority stories
+                send(TARGET, msg)  # General also gets security and priority stories
         else:
-            # Read/preview the publisher's own link when one exists (Google News links can't preview).
-            link = next((l for _, l in s["links"] if "news.google.com" not in l), s["links"][0][1])
-            msg, card = message(s["title"], link, s["lane"], ", ".join(d for d, _ in s["links"]), len(s["outlets"]))
-            send(TARGET, msg, "", card)
+            dom, link = next(((d, l) for d, l in s["links"] if "news.google.com" not in l), s["links"][0])
+            msg = message(s["title"], s.get("summary", ""), link, s["lane"], dom, source_kind(dom, kinds),
+                          len(s["outlets"]))
+            send(TARGET, msg)
 
     if broken and OWNER:
         send(OWNER, f"{len(broken)} feed(s) have been failing for a while (wrong address or blocked):\n"
                     + html.escape("\n".join(broken[:30])))
 
     SEEN_FILE.write_text(json.dumps({"seen": seen, "feeds": sorted(seeded), "stories": stories[-400:],
-                                     "fails": fails}))
+                                     "fails": fails, "big_times": big_times}))
     print(f"feeds={len(results)} failed={sum(1 for r in results if r[2])} items={len(rows)} "
           f"passed={len(fresh)} silent_feeds={len(new_feeds)} candidates={len(candidates)} posted={len(chosen)}")
 
