@@ -80,4 +80,3 @@ tech | filter | http://feeds.marketwatch.com/marketwatch/topstories/
 tech | filter | https://www.federalreserve.gov/feeds/press_all.xml
 tech | filter | https://feeds.bbci.co.uk/news/business/rss.xml
 tech | filter | https://feeds.bbci.co.uk/news/world/rss.xml
-tech | filter | https://www.aljazeera.com/xml/rss/all.xml
