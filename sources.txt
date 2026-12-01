@@ -1,6 +1,6 @@
 # domain suffix (or outlet name) | type shown in the "Source:" line.
-# Anything not listed shows as "News outlet". This describes the KIND of source. It does not rate it.
-# Types: Government, Wire, Trade press, Company, Independent, Research, Database, News outlet
+# Anything not listed shows as "News Outlet". This describes the KIND of source. It does not rate it.
+# Types: Government, Wire, Trade Press, Company, Independent, Research, Database, News Outlet
 
 # Government: primary/official records
 .gov | Government
@@ -12,25 +12,25 @@ reuters | Wire
 reuters.com | Wire
 apnews.com | Wire
 
-# Trade press: publications serving one industry (security, crypto)
-bleepingcomputer.com | Trade press
-thehackernews.com | Trade press
-securityweek.com | Trade press
-darkreading.com | Trade press
-theregister.com | Trade press
-therecord.media | Trade press
-helpnetsecurity.com | Trade press
-cyberscoop.com | Trade press
-infosecurity-magazine.com | Trade press
-csoonline.com | Trade press
-hackread.com | Trade press
-securityaffairs.com | Trade press
-cybernews.com | Trade press
-coindesk.com | Trade press
-cointelegraph.com | Trade press
-theblock.co | Trade press
-decrypt.co | Trade press
-dlnews.com | Trade press
+# Trade Press: publications serving one industry (security, crypto)
+bleepingcomputer.com | Trade Press
+thehackernews.com | Trade Press
+securityweek.com | Trade Press
+darkreading.com | Trade Press
+theregister.com | Trade Press
+therecord.media | Trade Press
+helpnetsecurity.com | Trade Press
+cyberscoop.com | Trade Press
+infosecurity-magazine.com | Trade Press
+csoonline.com | Trade Press
+hackread.com | Trade Press
+securityaffairs.com | Trade Press
+cybernews.com | Trade Press
+coindesk.com | Trade Press
+cointelegraph.com | Trade Press
+theblock.co | Trade Press
+decrypt.co | Trade Press
+dlnews.com | Trade Press
 
 # Independent: individual or small independent reporters
 krebsonsecurity.com | Independent

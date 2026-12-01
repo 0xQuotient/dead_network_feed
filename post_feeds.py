@@ -128,10 +128,10 @@ def source_of(link, title):
 
 
 def source_line(link, title, kinds):
-    """'Source: Government · cisa.gov'. Type comes from sources.txt (domain suffix or outlet name), default News outlet."""
+    """'Source: Government · cisa.gov'. Type comes from sources.txt (domain suffix or outlet name), default News Outlet."""
     host = urllib.parse.urlparse(link).netloc.lower().removeprefix("www.")
     name = source_of(link, title)
-    kind = next((k for suffix, k in kinds if host.endswith(suffix) or name == suffix), "News outlet")
+    kind = next((k for suffix, k in kinds if host.endswith(suffix) or name == suffix), "News Outlet")
     return f"Source: {kind} · {name}"
 
 
