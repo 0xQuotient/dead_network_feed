@@ -1,10 +1,12 @@
 # One feed per line:  topic | mode | url
 #   topic = a name from topics.txt, or just a bare url to auto-route by keywords
-#   mode  = all     post everything from this feed (trusted, niche sources)
-#           filter  post only items matching that topic's keywords (broad sources)
+#   mode  = all     a dedicated source: everything it publishes belongs to that topic, and the bot
+#                   learns each topic's wording from its "all" feeds (see topics.txt)
+#           filter  a broad or mixed source: an item only posts if it passes a topic's check
 # A bad URL is skipped. If one keeps failing, the bot DMs you the list (after ~30 min).
 # Lanes with no thread_id in topics.txt are not posted (except security -> General).
-# NOTE: only the first four URLs have been tested by hand; the bot tests the rest live.
+# Google News searches end in when:1d so they only list the past day's stories.
+# Every feed below returned items on Dec 1, 2026.
 
 # ---- cybersecurity: news ----
 security | all | https://www.bleepingcomputer.com/feed/
@@ -19,13 +21,13 @@ security | all | https://www.helpnetsecurity.com/feed/
 security | all | https://arstechnica.com/security/feed/
 security | all | https://www.cyberscoop.com/feed/
 security | all | https://www.infosecurity-magazine.com/rss/news/
-security | all | https://www.wired.com/feed/category/security/latest/rss
+security | filter | https://www.wired.com/feed/category/security/latest/rss
 security | all | https://techcrunch.com/category/security/feed/
 security | all | https://www.hackread.com/feed/
 security | all | https://securityaffairs.com/feed
-security | all | https://cybernews.com/feed/
+security | filter | https://cybernews.com/feed/
 security | all | https://www.csoonline.com/feed/
-security | all | https://www.404media.co/rss/
+security | filter | https://www.404media.co/rss/
 security | all | https://risky.biz/feeds/risky-business-news/
 security | all | https://www.cisa.gov/cybersecurity-advisories/all.xml
 # ---- cybersecurity: vendor research and advisories ----
@@ -35,13 +37,12 @@ security | all | https://blog.talosintelligence.com/rss/
 security | all | https://unit42.paloaltonetworks.com/feed/
 security | all | https://cloudblog.withgoogle.com/topics/threat-intelligence/rss/
 security | all | https://www.microsoft.com/en-us/security/blog/feed/
-security | all | https://news.sophos.com/en-us/feed/
-security | all | https://blog.cloudflare.com/rss/
+security | filter | https://blog.cloudflare.com/rss/
 security | all | https://www.exploit-db.com/rss.xml
 # ---- cybersecurity: searches and community ----
-security | filter | https://news.google.com/rss/search?q=site:reuters.com+cybersecurity+OR+hack+OR+breach&hl=en&gl=US&ceid=US:en
-security | filter | https://news.google.com/rss/search?q=cyberattack+OR+ransomware+OR+%22data+breach%22&hl=en&gl=US&ceid=US:en
-security | filter | https://news.google.com/rss/search?q=zero-day+OR+%22critical+vulnerability%22&hl=en&gl=US&ceid=US:en
+security | filter | https://news.google.com/rss/search?q=site:reuters.com+cybersecurity+OR+hack+OR+breach+when:1d&hl=en&gl=US&ceid=US:en
+security | filter | https://news.google.com/rss/search?q=cyberattack+OR+ransomware+OR+%22data+breach%22+when:1d&hl=en&gl=US&ceid=US:en
+security | filter | https://news.google.com/rss/search?q=zero-day+OR+%22critical+vulnerability%22+when:1d&hl=en&gl=US&ceid=US:en
 
 # ---- crypto ----
 crypto | all | https://www.coindesk.com/arc/outboundfeeds/rss/
@@ -50,16 +51,15 @@ crypto | all | https://www.theblock.co/rss.xml
 crypto | all | https://decrypt.co/feed
 crypto | all | https://www.dlnews.com/arc/outboundfeeds/rss/
 crypto | all | https://www.chainalysis.com/blog/feed/
-crypto | filter | https://news.google.com/rss/search?q=crypto+hack+OR+exploit+OR+exchange&hl=en&gl=US&ceid=US:en
-crypto | filter | https://news.google.com/rss/search?q=bitcoin+OR+ethereum+OR+stablecoin&hl=en&gl=US&ceid=US:en
+crypto | filter | https://news.google.com/rss/search?q=crypto+hack+OR+exploit+OR+exchange+when:1d&hl=en&gl=US&ceid=US:en
+crypto | filter | https://news.google.com/rss/search?q=bitcoin+OR+ethereum+OR+stablecoin+when:1d&hl=en&gl=US&ceid=US:en
 
 # ---- AI ----
 ai | filter | https://openai.com/news/rss.xml
 ai | filter | https://blog.google/technology/ai/rss/
 ai | filter | https://huggingface.co/blog/feed.xml
 ai | filter | https://www.technologyreview.com/feed/
-ai | filter | https://venturebeat.com/feed/
-ai | filter | https://news.google.com/rss/search?q=openai+OR+anthropic+OR+nvidia+OR+%22AI+model%22&hl=en&gl=US&ceid=US:en
+ai | filter | https://news.google.com/rss/search?q=openai+OR+anthropic+OR+nvidia+OR+%22AI+model%22+when:1d&hl=en&gl=US&ceid=US:en
 
 # ---- tech ----
 tech | filter | https://techcrunch.com/feed/
@@ -69,7 +69,7 @@ tech | filter | https://www.wired.com/feed/rss
 tech | filter | https://www.engadget.com/rss.xml
 tech | filter | https://feeds.bbci.co.uk/news/technology/rss.xml
 tech | filter | https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml
-tech | filter | https://news.google.com/rss/search?q=site:reuters.com+technology&hl=en&gl=US&ceid=US:en
+tech | filter | https://news.google.com/rss/search?q=site:reuters.com+technology+when:1d&hl=en&gl=US&ceid=US:en
 
 # ---- markets, regulation, geopolitics (tech-relevant) ----
 tech | all | https://www.sec.gov/news/pressreleases.rss
@@ -79,7 +79,7 @@ tech | filter | https://www.federalreserve.gov/feeds/press_all.xml
 tech | filter | https://feeds.bbci.co.uk/news/business/rss.xml
 tech | filter | https://feeds.bbci.co.uk/news/world/rss.xml
 
-# ---- official sources (.gov items are labeled [Official]). URLs not yet tested. ----
+# ---- official sources ----
 security | filter | https://www.justice.gov/news/rss?type=press_release
-security | all | https://www.fbi.gov/feeds/fbi-in-the-news/rss.xml
-security | all | https://www.nist.gov/news-events/news/rss.xml
+security | filter | https://www.fbi.gov/feeds/fbi-in-the-news/rss.xml
+security | filter | https://www.nist.gov/news-events/news/rss.xml

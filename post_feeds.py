@@ -1,13 +1,26 @@
 #!/usr/bin/env python3
-"""Post new items from feeds.txt to a Telegram group (with topics), and ping the owner on big stories.
+"""Dead Network feed bot: posts new articles from feeds.txt to a Telegram group with topics.
 
-Env: TELEGRAM_BOT_TOKEN, TARGET_CHAT_ID (the group), OWNER_CHAT_ID (optional),
+The filter, in the order run_once() applies it:
+  1. fresh   published within MAX_AGE_HOURS (default 12); older items never post
+  2. new     not handled before (same id, or same outlet + same headline via another feed)
+  3. seeded  the first time a feed works, its items are recorded, not posted
+  4. noise   blocklist.txt: opinion, sponsored, deals, reviews, podcasts, roundups, blocked outlets
+  5. lane    the first topic in topics.txt that accepts it. A topic accepts items from its own "all"
+             feeds, or items whose wording matches what those feeds publish (a small Naive Bayes
+             model retrained every run), with the topic's keywords as backup
+  6. story   same story as one from the last STORY_HOURS? Count the outlet instead of reposting.
+             Enough different outlets = one "Big story" post in General
+  7. cap     at most MAX_POSTS_PER_RUN posts per run, most important first
+
+Env: TELEGRAM_BOT_TOKEN, TARGET_CHAT_ID (the group), OWNER_CHAT_ID (optional: broken-feed reports),
      LOOP_SECONDS (>0 = run forever, checking every N seconds), CROSSPOST_TOPICS (default "security"),
-     DRY_RUN=1 (print only).
-First run only records what's already published (no posts), so the chat isn't flooded.
+     MAX_AGE_HOURS (default 12), DRY_RUN=1 (print instead of posting), DEBUG=1 (explain each decision).
 """
+import hashlib
 import html
 import json
+import math
 import os
 import re
 import time
@@ -15,21 +28,31 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 MAX_POSTS_PER_RUN = 15
-KEEP_SEEN = 3000
-CLUSTER_WINDOW = 3 * 3600  # seconds: how long a story stays open for matching
-PROMOTE_AT = 3             # this many different sources on one story = big story
-ATOM = "{http://www.w3.org/2005/Atom}"
+MAX_AGE = float(os.environ.get("MAX_AGE_HOURS", "12")) * 3600
+STORY_HOURS = 24
+PROMOTE_AT = {"security": 3}         # different outlets needed for a Big story...
+PROMOTE_DEFAULT = 6                  # ...in the other topics
+SAME_TITLE, SAME_TEXT = 0.40, 0.33   # similarity (rare words weigh more) that means "same story"
+LANE_STRONG, LANE_WEAK = 3.0, 1.0    # model score: strong passes alone, weak also needs a keyword
+MIN_TRAIN = 50                       # items a topic's "all" feeds must supply before its model is used
+SEEN_DAYS_UNDATED = 30          # undated items are remembered this many days
+SLOW_HOSTS = {"news.google.com": 120}  # fetched one at a time, and at most every N seconds
 FAIL_AFTER = int(os.environ.get("FAIL_AFTER_SECONDS", "1800"))  # report a feed after failing this long
+UA = "Mozilla/5.0 (compatible; DeadNetworkFeed/1.0)"
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TARGET = os.environ.get("TARGET_CHAT_ID", "")
 OWNER = os.environ.get("OWNER_CHAT_ID", "")
 DRY = os.environ.get("DRY_RUN") == "1"
 LOOP = int(os.environ.get("LOOP_SECONDS", "0") or 0)
+DEBUG = os.environ.get("DEBUG") == "1"  # print why each new item was or wasn't posted
 CROSSPOST = {t.strip() for t in os.environ.get("CROSSPOST_TOPICS", "security").split(",") if t.strip()}
 
 FEEDS_FILE = Path(os.environ.get("FEEDS_FILE", "feeds.txt"))
@@ -39,71 +62,128 @@ TOPICS_FILE = Path(os.environ.get("TOPICS_FILE", "topics.txt"))
 PRIORITY_FILE = Path(os.environ.get("PRIORITY_FILE", "priority.txt"))
 BLOCK_FILE = Path(os.environ.get("BLOCK_FILE", "blocklist.txt"))
 
+ATOM = "{http://www.w3.org/2005/Atom}"
+DC = "{http://purl.org/dc/elements/1.1/}"
 CAT_BLOCK = ("opinion", "commentary", "editorial", "op-ed", "viewpoint", "podcast", "webinar", "sponsored content")
-STOP = set("the and for with that this from have has had are was were will its into about after over new says say "
-           "how why what who can may not but out all more than they their you your "
-           "investigates investigating investigation claims claim data breach breaches breached group threat "
-           "attack attacks hack hacked hackers hacker security cyber cyberattack report reports reportedly "
-           "hit hits amid launches launch update updates warns warning".split())
+STOP = set("""a an the and or but if then so of in on at to for from by with about into over after before under
+between against during without within via as is are was were be been being has have had do does did will would can
+could should may might must not no it its this that these those there their they them he she his her we our you your
+i me my who what when where why how which than more most less new says said say report reports up out off just now
+also amid us here""".split())
+
+CACHE = {}     # url -> last fetch result; only lives as long as the process (matters in loop mode)
+MIGRATED = {}  # old chat id -> new id, when Telegram says a group was upgraded to a supergroup
 
 
-def fetch(url, cache):
-    """Return feed bytes, or None if unchanged since last check (HTTP 304)."""
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; DeadNetworkFeed/1.0)"}
-    c = cache.get(url, {})
+# ---------- reading feeds ----------
+
+def parse_time(s):
+    s = (s or "").strip()
+    if not s:
+        return None
+    try:
+        d = parsedate_to_datetime(s)
+    except (TypeError, ValueError):
+        try:
+            d = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def parse(xml_bytes):
+    """Items as dicts: uid, title, link, desc, cats, ts (publish time or None), site (publisher URL)."""
+    root = ET.fromstring(xml_bytes)
+    out = []
+    for it in root.iter("item"):  # RSS
+        src = it.find("source")   # Google News: <source url="https://www.reuters.com">Reuters</source>
+        out.append({"uid": (it.findtext("guid") or it.findtext("link") or "").strip(),
+                    "title": (it.findtext("title") or "").strip(), "link": (it.findtext("link") or "").strip(),
+                    "desc": it.findtext("description") or "",
+                    "cats": " ".join(c.text or "" for c in it.findall("category")),
+                    "ts": parse_time(it.findtext("pubDate") or it.findtext(DC + "date")),
+                    "site": src.get("url", "") if src is not None else ""})
+    for en in root.iter(ATOM + "entry"):  # Atom
+        links = en.findall(ATOM + "link")
+        link = next((l.get("href", "") for l in links if l.get("rel", "alternate") == "alternate"),
+                    links[0].get("href", "") if links else "")
+        out.append({"uid": (en.findtext(ATOM + "id") or link).strip(),
+                    "title": (en.findtext(ATOM + "title") or "").strip(), "link": link,
+                    "desc": en.findtext(ATOM + "summary") or en.findtext(ATOM + "content") or "",
+                    "cats": " ".join(c.get("term", "") for c in en.findall(ATOM + "category")),
+                    "ts": parse_time(en.findtext(ATOM + "published") or en.findtext(ATOM + "updated")),
+                    "site": ""})
+    return [i for i in out if i["uid"] and i["link"]]
+
+
+def fetch(url):
+    """A feed's items. Reuses the last result if the feed is unchanged (HTTP 304) or was checked
+    too recently (SLOW_HOSTS); both only happen in loop mode, where CACHE survives between checks."""
+    c = CACHE.get(url, {})
+    if "items" in c and time.time() - c["at"] < SLOW_HOSTS.get(urllib.parse.urlparse(url).netloc, 0):
+        return c["items"]
+    headers = {"User-Agent": UA}
     if c.get("etag"):
         headers["If-None-Match"] = c["etag"]
     if c.get("lm"):
         headers["If-Modified-Since"] = c["lm"]
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=20) as r:
-            cache[url] = {"etag": r.headers.get("ETag", ""), "lm": r.headers.get("Last-Modified", "")}
-            return r.read()
+            items = parse(r.read())
+            CACHE[url] = {"etag": r.headers.get("ETag", ""), "lm": r.headers.get("Last-Modified", ""),
+                          "items": items, "at": time.time()}
+            return items
     except urllib.error.HTTPError as e:
-        if e.code == 304:
-            return None
+        if e.code == 304 and "items" in c:
+            c["at"] = time.time()
+            return c["items"]
         raise
 
 
-def parse(xml_bytes):
-    """Return [(id, title, link, description, categories)] as the feed lists them."""
-    root = ET.fromstring(xml_bytes)
-    out = []
-    for it in root.iter("item"):  # RSS
-        title = (it.findtext("title") or "").strip()
-        link = (it.findtext("link") or "").strip()
-        uid = (it.findtext("guid") or link).strip()
-        desc = it.findtext("description") or ""
-        cats = " ".join((c.text or "") for c in it.findall("category"))
-        if uid and link:
-            out.append((uid, title, link, desc, cats))
-    for en in root.iter(ATOM + "entry"):  # Atom
-        title = (en.findtext(ATOM + "title") or "").strip()
-        link_el = en.find(ATOM + "link")
-        link = (link_el.get("href") if link_el is not None else "") or ""
-        uid = (en.findtext(ATOM + "id") or link).strip()
-        desc = en.findtext(ATOM + "summary") or ""
-        cats = " ".join(c.get("term", "") for c in en.findall(ATOM + "category"))
-        if uid and link:
-            out.append((uid, title, link, desc, cats))
-    return out
+def fetch_all(feeds):
+    """Different sites in parallel; feeds on the same site one after another (Google rate-limits)."""
+    groups = defaultdict(list)
+    for f in feeds:
+        groups[urllib.parse.urlparse(f[2]).netloc].append(f)
 
+    def run_group(fs):
+        out = []
+        for k, f in enumerate(fs):
+            if k and urllib.parse.urlparse(f[2]).netloc in SLOW_HOSTS:
+                time.sleep(1.5)
+            try:
+                out.append((f, fetch(f[2]), None))
+            except Exception as e:  # one bad feed shouldn't stop the rest
+                out.append((f, [], e))
+        return out
+
+    with ThreadPoolExecutor(max_workers=16) as ex:
+        return [r for rs in ex.map(run_group, groups.values()) for r in rs]
+
+
+# ---------- config files ----------
 
 def lines(path):
     return [l.strip() for l in path.read_text().splitlines() if l.strip() and not l.lstrip().startswith("#")]
 
 
+def keyword_re(words):
+    """'hack*' matches hack, hacker, hacked; a word without * matches only itself ('sec' is not 'second')."""
+    parts = [re.escape(w[:-1]) if w.endswith("*") else re.escape(w) + r"\b" for w in words if w.strip("*")]
+    return re.compile(r"\b(?:" + "|".join(parts) + ")") if parts else None
+
+
 def load_topics():
-    """topics.txt lines: name | thread_id | kw1, kw2. Returns {name: (thread_id, [keywords])}."""
+    """topics.txt lines: name | thread_id | kw1, kw2. Returns {name: (thread_id, keyword regex)}, in file order."""
     topics = {}
     for l in lines(TOPICS_FILE):
         name, thread, kws = [x.strip() for x in l.split("|", 2)]
-        topics[name] = (thread, [k.strip().lower() for k in kws.split(",") if k.strip()])
+        topics[name] = (thread, keyword_re([k.strip().lower() for k in kws.split(",") if k.strip()]))
     return topics
 
 
 def load_feeds():
-    """feeds.txt lines: 'topic | all|filter | url', or just a url (auto-route by keywords)."""
+    """feeds.txt lines: 'topic | all|filter | url', or just a url (auto-route)."""
     feeds = []
     for l in lines(FEEDS_FILE):
         if "|" in l:
@@ -112,38 +192,6 @@ def load_feeds():
         else:
             feeds.append(("auto", "filter", l))
     return feeds
-
-
-def clean_title(title, link):
-    """Google News titles end with ' - Outlet'; the outlet is shown on the Source line instead."""
-    if "news.google.com" in link and " - " in title:
-        return title.rsplit(" - ", 1)[0].strip()
-    return title.strip()
-
-
-def tokens(title):
-    words = re.findall(r"[a-z0-9]+", title.lower())
-    return sorted({w.rstrip("s") for w in words if len(w) > 2 and w not in STOP})
-
-
-def same_story(a, b):
-    inter = len(set(a) & set(b))
-    return inter >= 4 and inter / min(len(a), len(b)) >= 0.7
-
-
-def source_of(link, title):
-    host = urllib.parse.urlparse(link).netloc.lower().removeprefix("www.")
-    if "news.google.com" in host and " - " in title:  # Google News: the outlet is after the last " - "
-        return title.rsplit(" - ", 1)[-1].strip().lower()
-    return host
-
-
-def source_line(link, title, kinds):
-    """'Source: Government · cisa.gov'. Type comes from sources.txt (domain suffix or outlet name), default News Outlet."""
-    host = urllib.parse.urlparse(link).netloc.lower().removeprefix("www.")
-    name = source_of(link, title)
-    kind = next((k for suffix, k in kinds if host.endswith(suffix) or name == suffix), "News Outlet")
-    return f"Source: {kind} · {name}"
 
 
 def load_kinds():
@@ -155,55 +203,130 @@ def load_kinds():
     return sorted(out, key=lambda x: -len(x[0]))  # most specific suffix first
 
 
+# ---------- text ----------
+
+def clean(s):
+    s = html.unescape(re.sub(r"<[^>]+>", " ", s or ""))
+    s = re.sub(r"The post .*? appeared first on .*", " ", s)  # WordPress boilerplate
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def tokens(text):
+    out = set()
+    for w in re.findall(r"[a-z0-9]+", text.lower()):
+        if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+            w = w[:-1]
+        if len(w) > 1 and w not in STOP:
+            out.add(w)
+    return out
+
+
+def headline(item):
+    """Google News titles end with ' - Outlet'; the outlet goes on the Source line instead."""
+    t = clean(item["title"])
+    return t.rsplit(" - ", 1)[0].strip() if "news.google.com" in item["link"] and " - " in t else t
+
+
+def domain_of(item):
+    """The publisher's domain, e.g. 'reuters.com' (Google News items carry it in <source url>)."""
+    return urllib.parse.urlparse(item["site"] or item["link"]).netloc.lower().removeprefix("www.")
+
+
+def outlet_key(domain):
+    """One key per publisher: 'blog.talosintelligence.com' -> 'talosintelligence', 'bbc.co.uk' -> 'bbc'."""
+    p = domain.split(".")
+    if len(p) >= 3 and p[-2] in ("co", "com", "org", "net", "gov", "ac") and len(p[-1]) == 2:
+        return p[-3]
+    return p[-2] if len(p) >= 2 else domain
+
+
+def source_line(domain, kinds):
+    """'Source: Government · cisa.gov'. Type comes from sources.txt (domain suffix), default News Outlet."""
+    kind = next((k for suffix, k in kinds if domain.endswith(suffix)), "News Outlet")
+    return f"Source: {kind} · {domain}"
+
+
+def train(pos, neg):
+    """Naive Bayes on word presence: how much more typical is each word of `pos` than of `neg`?"""
+    cp, cn = Counter(), Counter()
+    for d in pos:
+        cp.update(d)
+    for d in neg:
+        cn.update(d)
+    P, N = len(pos), len(neg)
+
+    def score(doc):
+        ws = [math.log((cp[w] + 1) / (P + 2)) - math.log((cn[w] + 1) / (N + 2)) for w in doc]
+        return sum(ws) / math.sqrt(len(ws)) if ws else 0.0
+    return score
+
+
+# ---------- telegram ----------
+
 def send(chat_id, text, thread=""):
+    chat_id = MIGRATED.get(str(chat_id), chat_id)
     fields = {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
               "link_preview_options": json.dumps({"is_disabled": True})}
     if thread:
         fields["message_thread_id"] = thread
+    where = f"topic {thread}" if thread else ("owner" if OWNER and str(chat_id) == str(OWNER) else "General")
+    first_line = re.sub(r"<[^>]+>", "", text).split("\n")[0]
     if DRY:
-        print(f"[dry] -> {fields!r}")
-        return
-    data = urllib.parse.urlencode(fields).encode()
+        print(f"[dry] {where}: {html.unescape(text)}\n")
+        return True
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
-    try:
-        urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=30).read()
-    except urllib.error.HTTPError as e:  # show Telegram's reason, keep the run alive
-        print(f"telegram error {e.code} for chat {chat_id} thread {thread or '-'}: {e.read().decode(errors='replace')[:300]}")
-        return
-    time.sleep(1.1)  # stay under Telegram's per-group rate limit
+    for _ in range(3):
+        try:
+            urllib.request.urlopen(urllib.request.Request(url, data=urllib.parse.urlencode(fields).encode()),
+                                   timeout=30).read()
+            print(f"posted to {where}: {html.unescape(first_line)[:100]}")
+            time.sleep(1.1)  # stay under Telegram's per-group rate limit
+            return True
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")
+            try:
+                params = json.loads(body).get("parameters", {})
+            except ValueError:
+                params = {}
+            if params.get("migrate_to_chat_id"):  # group was upgraded: follow it (update the secret too)
+                MIGRATED[str(chat_id)] = fields["chat_id"] = chat_id = params["migrate_to_chat_id"]
+                print("group moved to a new chat id; set TARGET_CHAT_ID to it (Telegram's migrate_to_chat_id)")
+                continue
+            if e.code == 429:  # too many messages: wait as long as Telegram asks
+                time.sleep(int(params.get("retry_after", 5)) + 1)
+                continue
+            print(f"telegram error {e.code} posting to {where}: {params or body[:200]}")
+            return False
+    return False
 
+
+def dbg(what, item=None, extra=""):
+    if DEBUG:
+        print(f"{what} | {item['dom'][:22]:22} | {item['head'][:90]} {extra}" if item else what)
+
+
+# ---------- one check of every feed ----------
 
 def run_once():
     if not DRY and not (TOKEN and TARGET):
         raise SystemExit("Set TELEGRAM_BOT_TOKEN and TARGET_CHAT_ID")
-
-    feeds = load_feeds()
-    topics = load_topics()
-    kinds = load_kinds()
+    now = time.time()
+    feeds, topics, kinds = load_feeds(), load_topics(), load_kinds()
     blocked = [b.lower() for b in lines(BLOCK_FILE)] if BLOCK_FILE.exists() else []
+    is_domain = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$").match
+    block_domains = [b for b in blocked if is_domain(b)]
+    blocked = [b for b in blocked if not is_domain(b)]
     priority = [k.lower() for k in lines(PRIORITY_FILE)] if PRIORITY_FILE.exists() else []
     state = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
-    cache = state.get("etags", {}) if LOOP else {}
-    seen = state.get("ids", [])
-    seen_set = set(seen)
-    first_run = not state.get("seeded")
-    now = time.time()
-    recent = [c for c in state.get("recent", []) if now - c["ts"] < CLUSTER_WINDOW]
-
-    def fetch_one(feed):
-        try:
-            data = fetch(feed[2], cache)
-            return feed, (parse(data) if data else []), None
-        except Exception as e:  # one bad feed shouldn't stop the rest
-            return feed, [], e
-
-    with ThreadPoolExecutor(max_workers=16) as ex:  # fetch all feeds at once, not one by one
-        results = list(ex.map(fetch_one, feeds))
-
+    seen = {k: v for k, v in state.get("seen", {}).items() if v > now}
+    seeded = set(state.get("feeds", []))
+    stories = [s for s in state.get("stories", []) if now - s["ts"] < STORY_HOURS * 3600]
     fails = state.get("fails", {})
-    broken = []
-    new_items = []  # (title, link, topic_name, big)
-    for (topic_name, mode, url), items, err in results:
+
+    results = fetch_all(feeds)
+    broken, rows, new_feeds = [], [], set()  # rows: (feed, item) for every item fetched
+    for feed, items, err in results:
+        url = feed[2]
         if err:
             print(f"skip {url}: {err}")
             f = fails.setdefault(url, {"since": now, "reported": False})
@@ -212,73 +335,153 @@ def run_once():
                 broken.append(url)
             continue
         fails.pop(url, None)
-        if topic_name != "auto" and topic_name not in topics:
-            print(f"skip {url}: unknown topic '{topic_name}'")
-            continue
-        for uid, title, link, desc, cats in items:
-            if uid in seen_set:
-                continue
-            seen_set.add(uid)
-            seen.append(uid)
-            c = cats.lower()
-            if any(b in f"{title} {link} {c}".lower() for b in blocked) or any(w in c for w in CAT_BLOCK):
-                continue  # opinion, sponsored, podcasts
-            text = f"{title} {desc}".lower()
-            if topic_name == "auto":
-                name = next((n for n, (_, kws) in topics.items() if any(k in text for k in kws)), None)
-            elif mode == "all" or any(k in text for k in topics[topic_name][1]):
-                name = topic_name
-            else:
-                name = None
-            if name:
-                new_items.append((title, link, name, any(k in text for k in priority)))
+        if url not in seeded:
+            new_feeds.add(url)
+        for i in items:
+            i["head"] = headline(i)
+            i["dom"] = domain_of(i)
+            desc = "" if "news.google.com" in i["link"] else " ".join(clean(i["desc"]).split()[:40])
+            head_words = tokens(i["head"])
+            i["words"] = head_words | tokens(desc)  # for the topic models
+            # For story matching, words are cut to 5 letters so canada/canadian and cyber/cyberattack match.
+            i["tt"] = {w[:5] for w in head_words}
+            i["xt"] = {w[:5] for w in i["words"]}
+            i["text"] = f"{i['head']} {desc}".lower()
+            rows.append((feed, i))
 
-    posts = []  # oldest first: ("new", title, link, topic, big) or ("big", cluster)
-    if not first_run:
-        for title, link, name, big in reversed(new_items):
-            toks = tokens(clean_title(title, link))
-            src = source_of(link, title)
-            match = next((c for c in recent if same_story(toks, c["toks"])), None)
-            if match:  # same story already posted: don't repeat it, but count the new source
-                if src not in match["sources"]:
-                    match["sources"].append(src)
-                    match["links"].append(link)
-                    if len(match["sources"]) >= PROMOTE_AT and not match["promoted"]:
-                        match["promoted"] = True
-                        posts.append(("big", match))
+    # Word rarity (last 7 days of everything fetched) and one relevance model per topic (last 30 days).
+    week = [i for _, i in rows if i["ts"] is None or now - i["ts"] < 7 * 86400]
+    df = Counter(w for i in week for w in i["xt"])
+    weight = {}
+
+    def w2(w):  # squared rarity weight; rare words (names, CVE numbers) count far more than common ones
+        if w not in weight:
+            weight[w] = (math.log((len(week) + 1) / (df.get(w, 0) + 1)) + 1) ** 2
+        return weight[w]
+
+    month = [(f, i) for f, i in rows if i["ts"] is None or now - i["ts"] < 30 * 86400]
+    models = {}
+    for name in topics:
+        pos = [i["words"] for f, i in month if f[0] == name and f[1] == "all"]
+        if len(pos) >= MIN_TRAIN:
+            models[name] = train(pos, [i["words"] for f, i in month if f[0] != name])
+
+    def route(feed, i):
+        for name, (_, kw) in topics.items():
+            if feed[0] == name and feed[1] == "all":
+                return name
+            hit = bool(kw and kw.search(i["text"]))
+            if name in models:
+                s = models[name](i["words"])
+                if s >= LANE_STRONG or (s >= LANE_WEAK and hit):
+                    return name
+            elif hit and feed[0] in (name, "auto"):
+                return name
+        return None
+
+    def vec(t, x):  # a headline's words, headline+summary words, and their weight totals
+        return t, x, math.sqrt(sum(map(w2, t))) or 1.0, math.sqrt(sum(map(w2, x))) or 1.0
+
+    def sim(a, b):  # >= 1.0 means same story (cosine similarity against the SAME_* cut-offs)
+        def cos(p, q, n):
+            common = p & q
+            return sum(map(w2, common)) / n if common else 0.0
+        return max(cos(a[0], b[0], a[2] * b[2]) / SAME_TITLE, cos(a[1], b[1], a[3] * b[3]) / SAME_TEXT)
+
+    def key(s):
+        return hashlib.sha1(s.encode()).hexdigest()[:12]
+
+    # Steps 1-5: fresh, new, seeded, noise, lane.
+    fresh = []
+    for feed, i in rows:
+        if i["ts"] is not None and now - i["ts"] > MAX_AGE:
+            continue  # 1. old news, or a feed listing its whole history
+        keys = [key("i" + i["uid"]), key("t" + outlet_key(i["dom"]) + "|" + re.sub(r"[^a-z0-9]+", " ", i["head"].lower()))]
+        if any(k in seen for k in keys):
+            continue  # 2. already handled, maybe through another feed
+        for k in keys:  # remember it until it would be too old to post anyway (+1 day margin)
+            seen[k] = int(max(now, i["ts"]) + MAX_AGE + 86400 if i["ts"] else now + 86400 * SEEN_DAYS_UNDATED)
+        silent = feed[2] in new_feeds  # 3. a feed's first working fetch is recorded, not posted
+        hay = f"^{i['title']} {i['link']} {i['cats']}".lower()
+        if (any(b in hay for b in blocked) or any(w in i["cats"].lower() for w in CAT_BLOCK)
+                or any(i["dom"] == d or i["dom"].endswith("." + d) for d in block_domains)):
+            dbg("noise   ", i)  # 4.
+            continue
+        lane = route(feed, i)  # 5.
+        if lane:
+            fresh.append((i["ts"] or now, silent, lane, i))
+        else:
+            dbg("no topic", i)
+    seeded |= new_feeds
+
+    # Step 6: group into stories, oldest first so the first report leads.
+    candidates = {}  # id(story) -> post: ("new" | "big", story, item, lane)
+    vecs = {id(s): [vec(set(mt.split()), set(mx.split())) for mt, mx in s["members"]] for s in stories}
+    for ts, silent, lane, i in sorted(fresh, key=lambda x: x[0]):
+        okey = outlet_key(i["dom"])
+        v = vec(i["tt"], i["xt"])
+        best, best_s = None, 0.0
+        for s in stories:  # the single closest story (never chain stories together: that hides news)
+            for m in vecs[id(s)]:
+                x = sim(v, m)
+                if x > best_s:
+                    best, best_s = s, x
+        if best and best_s >= 1.0:
+            copy = any(m[0] == i["tt"] for m in vecs[id(best)])  # syndicated copy: same headline
+            dbg("same as ", i, f'-> {best["title"][:60]}')
+            if okey in best["outlets"] or copy:
                 continue
-            recent.append({"toks": toks, "ts": now, "title": title, "sources": [src],
-                           "links": [link], "promoted": False})
-            posts.append(("new", title, link, name, big))
-        news = [p for p in posts if p[0] == "new"]
-        drop = set(map(id, news[:-MAX_POSTS_PER_RUN])) if len(news) > MAX_POSTS_PER_RUN else set()
-        for p in posts:
-            if id(p) in drop:
-                continue
-            if p[0] == "new":
-                _, title, link, name, big = p
-                thread = topics[name][0]
-                if not thread and name not in CROSSPOST:
-                    continue  # lane has no topic yet: don't dump it into General
-                msg = f'<a href="{html.escape(link)}">{html.escape(clean_title(title, link))}</a>\n{html.escape(source_line(link, title, kinds))}'
-                send(TARGET, msg, thread)
-                if thread and (big or name in CROSSPOST):  # General gets security + priority stories
-                    send(TARGET, msg)
-            else:
-                c = p[1]
-                first = c["links"][0]
-                srcs = " · ".join(f'<a href="{html.escape(l)}">{html.escape(n)}</a>' for n, l in zip(c["sources"][:5], c["links"][:5]))
-                msg = f'<b>Big story · {len(c["sources"])} sources</b>\n<a href="{html.escape(first)}">{html.escape(clean_title(c["title"], first))}</a>\n{srcs}'
-                send(TARGET, msg)
+            best["outlets"].append(okey)
+            if len(best["members"]) < 4:  # a story is matched against its first few reports only
+                best["members"].append([" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))])
+                vecs[id(best)].append(v)
+            if len(best["links"]) < 5:
+                best["links"].append([i["dom"], i["link"]])
+            need = PROMOTE_AT.get(best["lane"], PROMOTE_DEFAULT)
+            if len(best["outlets"]) >= need and not best["promoted"]:
+                best["promoted"] = True
+                if not silent:
+                    candidates[id(best)] = ("big", best, i, best["lane"])
+            continue
+        s = {"ts": now, "lane": lane, "title": i["head"], "outlets": [okey], "promoted": False,
+             "members": [[" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))]], "links": [[i["dom"], i["link"]]]}
+        stories.append(s)
+        vecs[id(s)] = [v]
+        postable = topics[lane][0] or lane in CROSSPOST  # a topic with no thread only posts if crossposted
+        dbg(f"new {lane[:4]:4}" if postable else f"held {lane[:3]:3}", i)
+        if not silent and postable:
+            candidates[id(s)] = ("new", s, i, lane)
+
+    # Step 7: cap. Most important first (Big stories, priority words, already multi-outlet), then post oldest first.
+    def importance(c):
+        kind, s, i, lane = c
+        return (kind == "big", any(k in i["text"] for k in priority), len(s["outlets"]), i["ts"] or now)
+    ranked = sorted(candidates.values(), key=importance, reverse=True)
+    chosen = ranked[:MAX_POSTS_PER_RUN]
+    for c in ranked[MAX_POSTS_PER_RUN:]:
+        dbg("capped  ", c[2])
+    for kind, s, i, lane in sorted(chosen, key=lambda c: c[2]["ts"] or now):
+        if kind == "new":
+            msg = (f'<a href="{html.escape(i["link"])}">{html.escape(i["head"])}</a>\n'
+                   f'{html.escape(source_line(i["dom"], kinds))}')
+            thread = topics[lane][0]
+            send(TARGET, msg, thread)
+            if thread and (lane in CROSSPOST or any(k in i["text"] for k in priority)):
+                send(TARGET, msg)  # General also gets security and priority stories
+        else:
+            first = s["links"][0][1]
+            srcs = " · ".join(f'<a href="{html.escape(l)}">{html.escape(d)}</a>' for d, l in s["links"])
+            send(TARGET, f'<b>Big story · {len(s["outlets"])} sources</b>\n'
+                         f'<a href="{html.escape(first)}">{html.escape(s["title"])}</a>\n{srcs}')
 
     if broken and OWNER:
-        send(OWNER, f"{len(broken)} feed(s) have been failing for a while (wrong address or blocked):\n" + html.escape("\n".join(broken[:30])))
+        send(OWNER, f"{len(broken)} feed(s) have been failing for a while (wrong address or blocked):\n"
+                    + html.escape("\n".join(broken[:30])))
 
-    out = {"seeded": True, "ids": seen[-KEEP_SEEN:], "recent": recent[-300:], "fails": fails}
-    if LOOP:
-        out["etags"] = cache
-    SEEN_FILE.write_text(json.dumps(out))
-    print(f"first_run={first_run} new={len(new_items)}")
+    SEEN_FILE.write_text(json.dumps({"seen": seen, "feeds": sorted(seeded), "stories": stories[-400:],
+                                     "fails": fails}))
+    print(f"feeds={len(results)} failed={sum(1 for r in results if r[2])} items={len(rows)} "
+          f"passed={len(fresh)} silent_feeds={len(new_feeds)} candidates={len(candidates)} posted={len(chosen)}")
 
 
 def main():

@@ -1,8 +1,14 @@
-# Items are dropped if their title, link or category contains any of these (case-insensitive).
-# Keeps opinion, sponsored and podcast items out. Avoid bare words like "sponsored":
-# "state-sponsored hackers" is real news.
+# An item is dropped if its title, link or category contains any line below (case-insensitive).
+# A line starting with ^ only matches the start of the title ("^how to ").
+# A line that is just a domain (example.com) drops that publisher and its subdomains, wherever it
+# appears, including in Google News searches.
+# Be specific: "state-sponsored hackers" and "$103 million deal" are real news, so bare words like
+# "sponsored" or "deal" would drop them.
+
+# opinion and commentary
 /opinion
 /commentary
+commentary:
 /editorial
 /op-ed
 /oped
@@ -10,11 +16,66 @@ opinion:
 op-ed:
 editorial:
 viewpoint:
+
+# sponsored, promotions, shopping
 /sponsored
+sponsored:
 sponsored content
 sponsored post
 paid post
 partner content
+% off
+promo code
+coupon
+discount code
+cyber-monday-deals
+black-friday-deals
+-deal-sale
+/shopping/
+/coupons/
+/live/cyber-monday
+cyber monday sale
+
+# reviews and evergreen guides
+review:
+^how to
+^what is
+
+# podcasts, webinars, newsletters, roundups
 /podcast
 podcast:
+between two nerds
+stormcast
 webinar
+weekly recap
+a week in security
+newsletter round
+the download:
+morning minute:
+what happened in crypto today
+
+# vendor marketing and product announcements (Help Net tags its product posts "Industry news")
+industry news
+magic quadrant
+named a leader
+forrester wave
+
+# data-breach lawsuit lead generation
+lawsuit investigation
+claimdepot.com
+classaction.org
+topclassactions.com
+
+# press-release distributors and aggregators (company announcements, not reporting)
+prnewswire.com
+globenewswire.com
+businesswire.com
+einpresswire.com
+accessnewswire.com
+tmcnet.com
+storagenewsletter.com
+biggo.com
+t.co
+
+# outlets left out on purpose (this also drops them from Google News searches)
+aljazeera.com

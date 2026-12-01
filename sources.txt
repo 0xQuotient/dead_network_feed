@@ -1,4 +1,4 @@
-# domain suffix (or outlet name) | type shown in the "Source:" line.
+# domain suffix | type shown in the "Source:" line (Google News items use the publisher's domain too).
 # Anything not listed shows as "News Outlet". This describes the KIND of source. It does not rate it.
 # Types: Government, Wire, Trade Press, Company, Independent, Research, Database, News Outlet
 
@@ -8,7 +8,6 @@
 europa.eu | Government
 
 # Wire: news agencies that sell reporting to other outlets
-reuters | Wire
 reuters.com | Wire
 apnews.com | Wire
 
@@ -31,10 +30,21 @@ cointelegraph.com | Trade Press
 theblock.co | Trade Press
 decrypt.co | Trade Press
 dlnews.com | Trade Press
+scworld.com | Trade Press
+gbhackers.com | Trade Press
+hipaajournal.com | Trade Press
+cybersecuritydive.com | Trade Press
+bankinfosecurity.com | Trade Press
+databreachtoday.com | Trade Press
+cybersecurity-insiders.com | Trade Press
+securitymagazine.com | Trade Press
+thecyberexpress.com | Trade Press
+secnews.gr | Trade Press
 
 # Independent: individual or small independent reporters
 krebsonsecurity.com | Independent
 #databreaches.net | Independent
+zetter-zeroday.com | Independent
 
 # Research and databases
 isc.sans.edu | Research
@@ -54,3 +64,8 @@ googleprojectzero.blogspot.com | Company
 openai.com | Company
 huggingface.co | Company
 chainalysis.com | Company
+cloud.google.com | Company
+thezdi.com | Company
+rapid7.com | Company
+socprime.com | Company
+crowdstrike.com | Company
