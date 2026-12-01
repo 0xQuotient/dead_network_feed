@@ -270,7 +270,8 @@ def send(chat_id, text, thread=""):
     if thread:
         fields["message_thread_id"] = thread
     where = f"topic {thread}" if thread else ("owner" if OWNER and str(chat_id) == str(OWNER) else "General")
-    first_line = re.sub(r"<[^>]+>", "", text).split("\n")[0]
+    plain = re.sub(r"<[^>]+>", "", text).split("\n")
+    first_line = f"{plain[0]}: {plain[1]}" if plain[0].startswith("Big story") and len(plain) > 1 else plain[0]
     if DRY:
         print(f"[dry] {where}: {html.unescape(text)}\n")
         return True
