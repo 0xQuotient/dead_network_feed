@@ -199,6 +199,8 @@ def run_once():
             if p[0] == "new":
                 _, title, link, name, big = p
                 thread = topics[name][0]
+                if not thread and name not in CROSSPOST:
+                    continue  # lane has no topic yet: don't dump it into General
                 send(TARGET, f"{title}\n{link}", thread)
                 if thread and (big or name in CROSSPOST):  # General gets security + priority stories
                     send(TARGET, f"{title}\n{link}")
