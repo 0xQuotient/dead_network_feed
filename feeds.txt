@@ -2,11 +2,11 @@
 #   topic = a name from topics.txt, or just a bare url to auto-route by keywords
 #   mode  = all     post everything from this feed (trusted, niche sources)
 #           filter  post only items matching that topic's keywords (broad sources)
-# A bad or dead URL is just skipped. Lanes with no thread_id in topics.txt are not posted
-# (except security, which goes to General), so these are safe to leave on.
-# NOTE: none of the URLs below except the first four have been tested yet.
+# A bad URL is skipped. If one keeps failing, the bot DMs you the list (after ~30 min).
+# Lanes with no thread_id in topics.txt are not posted (except security -> General).
+# NOTE: only the first four URLs have been tested by hand; the bot tests the rest live.
 
-# ---- cybersecurity (core) ----
+# ---- cybersecurity: news ----
 security | all | https://www.bleepingcomputer.com/feed/
 security | all | https://feeds.feedburner.com/TheHackersNews
 security | all | https://krebsonsecurity.com/feed/
@@ -22,11 +22,32 @@ security | all | https://www.cyberscoop.com/feed/
 security | all | https://www.infosecurity-magazine.com/rss/news/
 security | all | https://www.databreaches.net/feed/
 security | all | https://www.wired.com/feed/category/security/latest/rss
+security | all | https://techcrunch.com/category/security/feed/
+security | all | https://www.hackread.com/feed/
+security | all | https://securityaffairs.com/feed
+security | all | https://cybernews.com/feed/
+security | all | https://www.csoonline.com/feed/
+security | all | https://www.404media.co/rss/
+security | all | https://grahamcluley.com/feed/
+security | all | https://www.troyhunt.com/rss/
+security | all | https://risky.biz/feeds/risky-business-news/
+security | all | https://www.cisa.gov/cybersecurity-advisories/all.xml
+# ---- cybersecurity: vendor research and advisories ----
 security | all | https://googleprojectzero.blogspot.com/feeds/posts/default
 security | all | https://www.malwarebytes.com/blog/feed/index.xml
-# Reuters has no public feed, so go through Google News search:
+security | all | https://blog.talosintelligence.com/rss/
+security | all | https://unit42.paloaltonetworks.com/feed/
+security | all | https://cloudblog.withgoogle.com/topics/threat-intelligence/rss/
+security | all | https://www.microsoft.com/en-us/security/blog/feed/
+security | all | https://news.sophos.com/en-us/feed/
+security | all | https://blog.cloudflare.com/rss/
+security | all | https://www.exploit-db.com/rss.xml
+# ---- cybersecurity: searches and community ----
 security | filter | https://news.google.com/rss/search?q=site:reuters.com+cybersecurity+OR+hack+OR+breach&hl=en&gl=US&ceid=US:en
 security | filter | https://news.google.com/rss/search?q=cyberattack+OR+ransomware+OR+%22data+breach%22&hl=en&gl=US&ceid=US:en
+security | filter | https://news.google.com/rss/search?q=zero-day+OR+%22critical+vulnerability%22&hl=en&gl=US&ceid=US:en
+security | filter | https://www.reddit.com/r/netsec/.rss
+security | filter | https://www.reddit.com/r/cybersecurity/.rss
 
 # ---- crypto ----
 crypto | all | https://www.coindesk.com/arc/outboundfeeds/rss/
@@ -34,15 +55,42 @@ crypto | all | https://cointelegraph.com/rss
 crypto | all | https://www.theblock.co/rss.xml
 crypto | all | https://decrypt.co/feed
 crypto | all | https://rekt.news/rss.xml
+crypto | all | https://bitcoinmagazine.com/feed
+crypto | all | https://cryptoslate.com/feed/
+crypto | all | https://beincrypto.com/feed/
+crypto | all | https://www.dlnews.com/arc/outboundfeeds/rss/
+crypto | all | https://www.chainalysis.com/blog/feed/
 crypto | filter | https://news.google.com/rss/search?q=crypto+hack+OR+exploit+OR+exchange&hl=en&gl=US&ceid=US:en
+crypto | filter | https://news.google.com/rss/search?q=bitcoin+OR+ethereum+OR+stablecoin&hl=en&gl=US&ceid=US:en
+crypto | filter | https://www.reddit.com/r/CryptoCurrency/.rss
 
 # ---- AI ----
 ai | filter | https://openai.com/news/rss.xml
-ai | filter | https://news.google.com/rss/search?q=openai+OR+anthropic+OR+nvidia&hl=en&gl=US&ceid=US:en
+ai | filter | https://blog.google/technology/ai/rss/
+ai | filter | https://huggingface.co/blog/feed.xml
+ai | filter | https://www.technologyreview.com/feed/
+ai | filter | https://venturebeat.com/feed/
+ai | filter | https://news.google.com/rss/search?q=openai+OR+anthropic+OR+nvidia+OR+%22AI+model%22&hl=en&gl=US&ceid=US:en
 ai | filter | https://hnrss.org/frontpage
 
-# ---- tech / markets ----
+# ---- tech ----
 tech | filter | https://techcrunch.com/feed/
 tech | filter | https://www.theverge.com/rss/index.xml
+tech | filter | https://feeds.arstechnica.com/arstechnica/index
+tech | filter | https://www.wired.com/feed/rss
+tech | filter | https://www.engadget.com/rss.xml
+tech | filter | http://rss.slashdot.org/Slashdot/slashdotMain
+tech | filter | https://lobste.rs/rss
+tech | filter | https://feeds.bbci.co.uk/news/technology/rss.xml
+tech | filter | https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml
 tech | filter | https://news.google.com/rss/search?q=site:reuters.com+technology&hl=en&gl=US&ceid=US:en
+
+# ---- markets, regulation, geopolitics (tech-relevant) ----
 tech | all | https://www.sec.gov/news/pressreleases.rss
+tech | filter | https://www.cnbc.com/id/19854910/device/rss/rss.html
+tech | filter | https://finance.yahoo.com/news/rssindex
+tech | filter | http://feeds.marketwatch.com/marketwatch/topstories/
+tech | filter | https://www.federalreserve.gov/feeds/press_all.xml
+tech | filter | https://feeds.bbci.co.uk/news/business/rss.xml
+tech | filter | https://feeds.bbci.co.uk/news/world/rss.xml
+tech | filter | https://www.aljazeera.com/xml/rss/all.xml

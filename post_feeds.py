@@ -14,6 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 MAX_POSTS_PER_RUN = 15
@@ -21,6 +22,7 @@ KEEP_SEEN = 3000
 CLUSTER_WINDOW = 3 * 3600  # seconds: how long a story stays open for matching
 PROMOTE_AT = 3             # this many different sources on one story = big story
 ATOM = "{http://www.w3.org/2005/Atom}"
+FAIL_AFTER = int(os.environ.get("FAIL_AFTER_SECONDS", "1800"))  # report a feed after failing this long
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TARGET = os.environ.get("TARGET_CHAT_ID", "")
@@ -47,7 +49,7 @@ def fetch(url, cache):
     if c.get("lm"):
         headers["If-Modified-Since"] = c["lm"]
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=20) as r:
             cache[url] = {"etag": r.headers.get("ETag", ""), "lm": r.headers.get("Last-Modified", "")}
             return r.read()
     except urllib.error.HTTPError as e:
@@ -148,16 +150,30 @@ def run_once():
     now = time.time()
     recent = [c for c in state.get("recent", []) if now - c["ts"] < CLUSTER_WINDOW]
 
+    def fetch_one(feed):
+        try:
+            data = fetch(feed[2], cache)
+            return feed, (parse(data) if data else []), None
+        except Exception as e:  # one bad feed shouldn't stop the rest
+            return feed, [], e
+
+    with ThreadPoolExecutor(max_workers=16) as ex:  # fetch all feeds at once, not one by one
+        results = list(ex.map(fetch_one, feeds))
+
+    fails = state.get("fails", {})
+    broken = []
     new_items = []  # (title, link, topic_name, big)
-    for topic_name, mode, url in feeds:
+    for (topic_name, mode, url), items, err in results:
+        if err:
+            print(f"skip {url}: {err}")
+            f = fails.setdefault(url, {"since": now, "reported": False})
+            if now - f["since"] >= FAIL_AFTER and not f["reported"]:
+                f["reported"] = True
+                broken.append(url)
+            continue
+        fails.pop(url, None)
         if topic_name != "auto" and topic_name not in topics:
             print(f"skip {url}: unknown topic '{topic_name}'")
-            continue
-        try:
-            data = fetch(url, cache)
-            items = parse(data) if data else []
-        except Exception as e:  # one bad feed shouldn't stop the rest
-            print(f"skip {url}: {e}")
             continue
         for uid, title, link, desc in items:
             if uid in seen_set:
@@ -213,7 +229,10 @@ def run_once():
                 if OWNER:
                     send(OWNER, msg + "\n\nAdd your take?")
 
-    out = {"seeded": True, "ids": seen[-KEEP_SEEN:], "recent": recent[-300:]}
+    if broken and OWNER:
+        send(OWNER, f"{len(broken)} feed(s) have been failing for a while (wrong address or blocked):\n" + "\n".join(broken[:30]))
+
+    out = {"seeded": True, "ids": seen[-KEEP_SEEN:], "recent": recent[-300:], "fails": fails}
     if LOOP:
         out["etags"] = cache
     SEEN_FILE.write_text(json.dumps(out))
