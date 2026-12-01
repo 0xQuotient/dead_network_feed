@@ -35,7 +35,9 @@ FEEDS_FILE = Path(os.environ.get("FEEDS_FILE", "feeds.txt"))
 SEEN_FILE = Path(os.environ.get("SEEN_FILE", "seen.json"))
 TOPICS_FILE = Path(os.environ.get("TOPICS_FILE", "topics.txt"))
 PRIORITY_FILE = Path(os.environ.get("PRIORITY_FILE", "priority.txt"))
+BLOCK_FILE = Path(os.environ.get("BLOCK_FILE", "blocklist.txt"))
 
+CAT_BLOCK = ("opinion", "commentary", "editorial", "op-ed", "viewpoint", "podcast", "webinar", "sponsored content")
 STOP = set("the and for with that this from have has had are was were will its into about after over new says say "
            "how why what who can may not but out all more than they their you your".split())
 
@@ -59,7 +61,7 @@ def fetch(url, cache):
 
 
 def parse(xml_bytes):
-    """Return [(id, title, link, description)] as the feed lists them."""
+    """Return [(id, title, link, description, categories)] as the feed lists them."""
     root = ET.fromstring(xml_bytes)
     out = []
     for it in root.iter("item"):  # RSS
@@ -67,16 +69,18 @@ def parse(xml_bytes):
         link = (it.findtext("link") or "").strip()
         uid = (it.findtext("guid") or link).strip()
         desc = it.findtext("description") or ""
+        cats = " ".join((c.text or "") for c in it.findall("category"))
         if uid and link:
-            out.append((uid, title, link, desc))
+            out.append((uid, title, link, desc, cats))
     for en in root.iter(ATOM + "entry"):  # Atom
         title = (en.findtext(ATOM + "title") or "").strip()
         link_el = en.find(ATOM + "link")
         link = (link_el.get("href") if link_el is not None else "") or ""
         uid = (en.findtext(ATOM + "id") or link).strip()
         desc = en.findtext(ATOM + "summary") or ""
+        cats = " ".join(c.get("term", "") for c in en.findall(ATOM + "category"))
         if uid and link:
-            out.append((uid, title, link, desc))
+            out.append((uid, title, link, desc, cats))
     return out
 
 
@@ -141,6 +145,7 @@ def run_once():
 
     feeds = load_feeds()
     topics = load_topics()
+    blocked = [b.lower() for b in lines(BLOCK_FILE)] if BLOCK_FILE.exists() else []
     priority = [k.lower() for k in lines(PRIORITY_FILE)] if PRIORITY_FILE.exists() else []
     state = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
     cache = state.get("etags", {}) if LOOP else {}
@@ -175,11 +180,14 @@ def run_once():
         if topic_name != "auto" and topic_name not in topics:
             print(f"skip {url}: unknown topic '{topic_name}'")
             continue
-        for uid, title, link, desc in items:
+        for uid, title, link, desc, cats in items:
             if uid in seen_set:
                 continue
             seen_set.add(uid)
             seen.append(uid)
+            c = cats.lower()
+            if any(b in f"{title} {link} {c}".lower() for b in blocked) or any(w in c for w in CAT_BLOCK):
+                continue  # opinion, sponsored, podcasts
             text = f"{title} {desc}".lower()
             if topic_name == "auto":
                 name = next((n for n, (_, kws) in topics.items() if any(k in text for k in kws)), None)

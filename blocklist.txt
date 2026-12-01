@@ -1,0 +1,20 @@
+# Items are dropped if their title, link or category contains any of these (case-insensitive).
+# Keeps opinion, sponsored and podcast items out. Avoid bare words like "sponsored":
+# "state-sponsored hackers" is real news.
+/opinion
+/commentary
+/editorial
+/op-ed
+/oped
+opinion:
+op-ed:
+editorial:
+viewpoint:
+/sponsored
+sponsored content
+sponsored post
+paid post
+partner content
+/podcast
+podcast:
+webinar

@@ -17,7 +17,6 @@ security | all | https://www.theregister.com/security/headlines.atom
 security | all | https://therecord.media/feed
 security | all | https://www.helpnetsecurity.com/feed/
 security | all | https://arstechnica.com/security/feed/
-security | all | https://www.schneier.com/feed/atom/
 security | all | https://www.cyberscoop.com/feed/
 security | all | https://www.infosecurity-magazine.com/rss/news/
 security | all | https://www.databreaches.net/feed/
@@ -28,8 +27,6 @@ security | all | https://securityaffairs.com/feed
 security | all | https://cybernews.com/feed/
 security | all | https://www.csoonline.com/feed/
 security | all | https://www.404media.co/rss/
-security | all | https://grahamcluley.com/feed/
-security | all | https://www.troyhunt.com/rss/
 security | all | https://risky.biz/feeds/risky-business-news/
 security | all | https://www.cisa.gov/cybersecurity-advisories/all.xml
 # ---- cybersecurity: vendor research and advisories ----
@@ -46,23 +43,16 @@ security | all | https://www.exploit-db.com/rss.xml
 security | filter | https://news.google.com/rss/search?q=site:reuters.com+cybersecurity+OR+hack+OR+breach&hl=en&gl=US&ceid=US:en
 security | filter | https://news.google.com/rss/search?q=cyberattack+OR+ransomware+OR+%22data+breach%22&hl=en&gl=US&ceid=US:en
 security | filter | https://news.google.com/rss/search?q=zero-day+OR+%22critical+vulnerability%22&hl=en&gl=US&ceid=US:en
-security | filter | https://www.reddit.com/r/netsec/.rss
-security | filter | https://www.reddit.com/r/cybersecurity/.rss
 
 # ---- crypto ----
 crypto | all | https://www.coindesk.com/arc/outboundfeeds/rss/
 crypto | all | https://cointelegraph.com/rss
 crypto | all | https://www.theblock.co/rss.xml
 crypto | all | https://decrypt.co/feed
-crypto | all | https://rekt.news/rss.xml
-crypto | all | https://bitcoinmagazine.com/feed
-crypto | all | https://cryptoslate.com/feed/
-crypto | all | https://beincrypto.com/feed/
 crypto | all | https://www.dlnews.com/arc/outboundfeeds/rss/
 crypto | all | https://www.chainalysis.com/blog/feed/
 crypto | filter | https://news.google.com/rss/search?q=crypto+hack+OR+exploit+OR+exchange&hl=en&gl=US&ceid=US:en
 crypto | filter | https://news.google.com/rss/search?q=bitcoin+OR+ethereum+OR+stablecoin&hl=en&gl=US&ceid=US:en
-crypto | filter | https://www.reddit.com/r/CryptoCurrency/.rss
 
 # ---- AI ----
 ai | filter | https://openai.com/news/rss.xml
@@ -71,7 +61,6 @@ ai | filter | https://huggingface.co/blog/feed.xml
 ai | filter | https://www.technologyreview.com/feed/
 ai | filter | https://venturebeat.com/feed/
 ai | filter | https://news.google.com/rss/search?q=openai+OR+anthropic+OR+nvidia+OR+%22AI+model%22&hl=en&gl=US&ceid=US:en
-ai | filter | https://hnrss.org/frontpage
 
 # ---- tech ----
 tech | filter | https://techcrunch.com/feed/
@@ -79,8 +68,6 @@ tech | filter | https://www.theverge.com/rss/index.xml
 tech | filter | https://feeds.arstechnica.com/arstechnica/index
 tech | filter | https://www.wired.com/feed/rss
 tech | filter | https://www.engadget.com/rss.xml
-tech | filter | http://rss.slashdot.org/Slashdot/slashdotMain
-tech | filter | https://lobste.rs/rss
 tech | filter | https://feeds.bbci.co.uk/news/technology/rss.xml
 tech | filter | https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml
 tech | filter | https://news.google.com/rss/search?q=site:reuters.com+technology&hl=en&gl=US&ceid=US:en
