@@ -6,6 +6,7 @@ Env: TELEGRAM_BOT_TOKEN, TARGET_CHAT_ID (the group), OWNER_CHAT_ID (optional),
      DRY_RUN=1 (print only).
 First run only records what's already published (no posts), so the chat isn't flooded.
 """
+import html
 import json
 import os
 import re
@@ -40,7 +41,10 @@ BLOCK_FILE = Path(os.environ.get("BLOCK_FILE", "blocklist.txt"))
 
 CAT_BLOCK = ("opinion", "commentary", "editorial", "op-ed", "viewpoint", "podcast", "webinar", "sponsored content")
 STOP = set("the and for with that this from have has had are was were will its into about after over new says say "
-           "how why what who can may not but out all more than they their you your".split())
+           "how why what who can may not but out all more than they their you your "
+           "investigates investigating investigation claims claim data breach breaches breached group threat "
+           "attack attacks hack hacked hackers hacker security cyber cyberattack report reports reportedly "
+           "hit hits amid launches launch update updates warns warning".split())
 
 
 def fetch(url, cache):
@@ -110,6 +114,13 @@ def load_feeds():
     return feeds
 
 
+def clean_title(title, link):
+    """Google News titles end with ' - Outlet'; the outlet is shown on the Source line instead."""
+    if "news.google.com" in link and " - " in title:
+        return title.rsplit(" - ", 1)[0].strip()
+    return title.strip()
+
+
 def tokens(title):
     words = re.findall(r"[a-z0-9]+", title.lower())
     return sorted({w.rstrip("s") for w in words if len(w) > 2 and w not in STOP})
@@ -117,7 +128,7 @@ def tokens(title):
 
 def same_story(a, b):
     inter = len(set(a) & set(b))
-    return inter >= 3 and inter / min(len(a), len(b)) >= 0.6
+    return inter >= 4 and inter / min(len(a), len(b)) >= 0.7
 
 
 def source_of(link, title):
@@ -145,7 +156,8 @@ def load_kinds():
 
 
 def send(chat_id, text, thread=""):
-    fields = {"chat_id": chat_id, "text": text}
+    fields = {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
+              "link_preview_options": json.dumps({"is_disabled": True})}
     if thread:
         fields["message_thread_id"] = thread
     if DRY:
@@ -224,7 +236,7 @@ def run_once():
     posts = []  # oldest first: ("new", title, link, topic, big) or ("big", cluster)
     if not first_run:
         for title, link, name, big in reversed(new_items):
-            toks = tokens(title)
+            toks = tokens(clean_title(title, link))
             src = source_of(link, title)
             match = next((c for c in recent if same_story(toks, c["toks"])), None)
             if match:  # same story already posted: don't repeat it, but count the new source
@@ -248,21 +260,19 @@ def run_once():
                 thread = topics[name][0]
                 if not thread and name not in CROSSPOST:
                     continue  # lane has no topic yet: don't dump it into General
-                msg = f"{title}\n{link}\n{source_line(link, title, kinds)}"
+                msg = f'<a href="{html.escape(link)}">{html.escape(clean_title(title, link))}</a>\n{html.escape(source_line(link, title, kinds))}'
                 send(TARGET, msg, thread)
                 if thread and (big or name in CROSSPOST):  # General gets security + priority stories
                     send(TARGET, msg)
-                if big and OWNER:
-                    send(OWNER, f"Priority story posted:\n{title}\n{link}\n\nAdd your take?")
             else:
                 c = p[1]
-                msg = f"Big story, {len(c['sources'])} sources:\n{c['title']}\n" + "\n".join(c["links"][:5])
+                first = c["links"][0]
+                srcs = " · ".join(f'<a href="{html.escape(l)}">{html.escape(n)}</a>' for n, l in zip(c["sources"][:5], c["links"][:5]))
+                msg = f'<b>Big story · {len(c["sources"])} sources</b>\n<a href="{html.escape(first)}">{html.escape(clean_title(c["title"], first))}</a>\n{srcs}'
                 send(TARGET, msg)
-                if OWNER:
-                    send(OWNER, msg + "\n\nAdd your take?")
 
     if broken and OWNER:
-        send(OWNER, f"{len(broken)} feed(s) have been failing for a while (wrong address or blocked):\n" + "\n".join(broken[:30]))
+        send(OWNER, f"{len(broken)} feed(s) have been failing for a while (wrong address or blocked):\n" + html.escape("\n".join(broken[:30])))
 
     out = {"seeded": True, "ids": seen[-KEEP_SEEN:], "recent": recent[-300:], "fails": fails}
     if LOOP:
