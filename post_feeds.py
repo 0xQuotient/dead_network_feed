@@ -153,7 +153,11 @@ def send(chat_id, text, thread=""):
         return
     data = urllib.parse.urlencode(fields).encode()
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
-    urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=30).read()
+    try:
+        urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=30).read()
+    except urllib.error.HTTPError as e:  # show Telegram's reason, keep the run alive
+        print(f"telegram error {e.code} for chat {chat_id} thread {thread or '-'}: {e.read().decode(errors='replace')[:300]}")
+        return
     time.sleep(1.1)  # stay under Telegram's per-group rate limit
 
 
