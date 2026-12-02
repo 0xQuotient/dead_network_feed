@@ -16,7 +16,8 @@ The filter, in the order run_once() applies it:
 Env: TELEGRAM_BOT_TOKEN, TARGET_CHAT_ID (the group), OWNER_CHAT_ID (optional: broken-feed reports),
      LOOP_SECONDS (>0 = run forever, checking every N seconds), CROSSPOST_TOPICS (default "security"),
      MAX_AGE_HOURS (default 12), MAX_POSTS (posts per check, default 15; use 2 when always-on),
-     DRY_RUN=1 (print instead of posting), DEBUG=1 (explain each decision).
+     DRY_RUN=1 (print instead of posting), DEBUG=1 (explain each decision),
+     FALLBACK=1 (backup copy: posts only if the always-on bot hasn't checked in for 15 minutes).
 """
 import hashlib
 import html
@@ -55,6 +56,9 @@ OWNER = os.environ.get("OWNER_CHAT_ID", "")
 DRY = os.environ.get("DRY_RUN") == "1"
 LOOP = int(os.environ.get("LOOP_SECONDS", "0") or 0)
 DEBUG = os.environ.get("DEBUG") == "1"  # print why each new item was or wasn't posted
+FALLBACK = os.environ.get("FALLBACK") == "1"  # GitHub backup: only posts when the always-on bot is quiet
+HEARTBEAT_EVERY, HEARTBEAT_STALE = 300, 900   # always-on bot checks in every 5 min; quiet 15 min = down
+SHADOW = False  # set when FALLBACK sees the always-on bot alive: keep memory current, post nothing
 CROSSPOST = {t.strip() for t in os.environ.get("CROSSPOST_TOPICS", "security").split(",") if t.strip()}
 
 FEEDS_FILE = Path(os.environ.get("FEEDS_FILE", "feeds.txt"))
@@ -302,12 +306,42 @@ def train(pos, neg):
 
 # ---------- telegram ----------
 
+def api(method, fields):
+    req = urllib.request.Request(f"https://api.telegram.org/bot{TOKEN}/{method}",
+                                 data=urllib.parse.urlencode(fields).encode())
+    return json.loads(urllib.request.urlopen(req, timeout=30).read())["result"]
+
+
+def owner_scope():
+    return json.dumps({"type": "chat", "chat_id": int(OWNER)})
+
+
+def heartbeat(now):
+    """The always-on bot leaves its last check time on itself, as a /status command only the owner
+    sees in their DM with the bot. The GitHub backup reads it to know whether to stay quiet."""
+    stamp = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(now))
+    api("setMyCommands", {"scope": owner_scope(), "commands": json.dumps(
+        [{"command": "status", "description": f"Feed bot running, last check {stamp} [{int(now)}]"}])})
+
+
+def primary_alive(now):
+    try:
+        cmds = api("getMyCommands", {"scope": owner_scope()})
+    except Exception as e:
+        print(f"heartbeat check failed ({e}); acting as the primary")
+        return False
+    m = next((re.search(r"\[(\d+)\]", c["description"]) for c in cmds if c["command"] == "status"), None)
+    return bool(m) and now - int(m.group(1)) < HEARTBEAT_STALE
+
+
 def send(chat_id, text, thread=""):
     chat_id = MIGRATED.get(str(chat_id), chat_id)
     fields = {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
               "link_preview_options": json.dumps({"is_disabled": True})}  # no cards: every post looks the same
     if thread:
         fields["message_thread_id"] = thread
+    if SHADOW:
+        return None  # the always-on bot is handling posts
     where = f"topic {thread}" if thread else ("owner" if OWNER and str(chat_id) == str(OWNER) else "General")
     plain = re.sub(r"<[^>]+>", "", text).split("\n")
     first_line = plain[1] if plain[0].startswith("🔥") and len(plain) > 1 else plain[0]
@@ -342,6 +376,8 @@ def send(chat_id, text, thread=""):
 
 def edit(chat_id, message_id, text):
     """Update a post in place (Telegram doesn't notify anyone for edits)."""
+    if SHADOW:
+        return
     if DRY:
         print(f"[dry edit] {message_id}: {html.unescape(text)}\n")
         return
@@ -367,7 +403,12 @@ def dbg(what, item=None, extra=""):
 def run_once():
     if not DRY and not (TOKEN and TARGET):
         raise SystemExit("Set TELEGRAM_BOT_TOKEN and TARGET_CHAT_ID")
+    global SHADOW
     now = time.time()
+    if FALLBACK and OWNER and not DRY:
+        SHADOW = primary_alive(now)
+        print("always-on bot is running: backup run, nothing will post" if SHADOW
+              else "always-on bot is quiet: this backup run posts")
     feeds, topics, kinds = load_feeds(), load_topics(), load_kinds()
     blocked = [b.lower() for b in lines(BLOCK_FILE)] if BLOCK_FILE.exists() else []
     is_domain = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$").match
@@ -547,9 +588,13 @@ def main():
     if not LOOP:
         run_once()
         return
+    last_beat = 0
     while True:  # always-on mode: one bad cycle never stops the bot
         try:
             run_once()
+            if OWNER and not DRY and time.time() - last_beat >= HEARTBEAT_EVERY:
+                heartbeat(time.time())
+                last_beat = time.time()
         except Exception as e:
             print(f"cycle error: {e}")
         time.sleep(LOOP)

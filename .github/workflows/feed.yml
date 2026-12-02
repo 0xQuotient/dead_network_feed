@@ -1,6 +1,10 @@
 name: feed
-# Backup only: the bot runs nonstop on the cloud VM. Run this by hand if the VM is ever down.
+# Backup for the always-on bot on the cloud VM. Every run checks whether the VM bot checked in
+# during the last 15 minutes: if it did, this run only updates its memory and posts nothing;
+# if the VM has gone quiet, this run posts instead.
 on:
+  schedule:
+    - cron: "7-59/10 * * * *"
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,6 +31,7 @@ jobs:
           TARGET_CHAT_ID: ${{ secrets.TARGET_CHAT_ID }}
           OWNER_CHAT_ID: ${{ secrets.OWNER_CHAT_ID }}
           DEBUG: "1"
+          FALLBACK: "1"
           MAX_POSTS: "3"   # paced: at most 3 posts per check, the rest wait for the next one
       - uses: actions/cache/save@v4
         if: always()
