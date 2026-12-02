@@ -1,7 +1,6 @@
 name: feed
+# Backup only: the bot runs nonstop on the cloud VM. Run this by hand if the VM is ever down.
 on:
-  schedule:
-    - cron: "3-59/10 * * * *"  # :03, :13, :23... (GitHub is busiest on the hour)
   workflow_dispatch:
 permissions:
   contents: read
