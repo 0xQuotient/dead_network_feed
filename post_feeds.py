@@ -9,13 +9,14 @@ The filter, in the order run_once() applies it:
   5. lane    the first topic in topics.txt that accepts it. A topic accepts items from its own "all"
              feeds, or items whose wording matches what those feeds publish (a small Naive Bayes
              model retrained every run), with the topic's keywords as backup
-  6. story   same story as one from the last STORY_HOURS? Count the outlet instead of reposting.
-             Enough different outlets = one "Big story" post in General
-  7. cap     at most MAX_POSTS_PER_RUN posts per run, most important first
+  6. story   only the first report of a story posts. Later reports from other outlets are added
+             to that post (edited in, so no new notification) under a tap-to-open "Also reported by"
+  7. pace    new posts wait in a queue and go out oldest first, at most MAX_POSTS per check
 
 Env: TELEGRAM_BOT_TOKEN, TARGET_CHAT_ID (the group), OWNER_CHAT_ID (optional: broken-feed reports),
      LOOP_SECONDS (>0 = run forever, checking every N seconds), CROSSPOST_TOPICS (default "security"),
-     MAX_AGE_HOURS (default 12), DRY_RUN=1 (print instead of posting), DEBUG=1 (explain each decision).
+     MAX_AGE_HOURS (default 12), MAX_POSTS (posts per check, default 15; use 2 when always-on),
+     DRY_RUN=1 (print instead of posting), DEBUG=1 (explain each decision).
 """
 import hashlib
 import html
@@ -34,12 +35,12 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
-MAX_POSTS_PER_RUN = 15
+MAX_POSTS_PER_RUN = int(os.environ.get("MAX_POSTS", "15"))
 MAX_AGE = float(os.environ.get("MAX_AGE_HOURS", "12")) * 3600
 STORY_HOURS = 24
-PROMOTE_AT = {"security": 5}         # different outlets needed for a Big story...
-PROMOTE_DEFAULT = 8                  # ...in the other topics
-MAX_BIG_PER_DAY = 3                  # Big stories are rare on purpose: no alert fatigue
+WIDE_AT = {"security": 5}            # outlets before a post gets the 🔥 line (other topics: 8)
+WIDE_DEFAULT = 8
+MAX_ALSO = 6                         # other outlets listed under a post
 SAME_TITLE, SAME_TEXT = 0.40, 0.33   # similarity (rare words weigh more) that means "same story"
 LANE_STRONG, LANE_WEAK = 3.0, 1.0    # model score: strong passes alone, weak also needs a keyword
 MIN_TRAIN = 50                       # items a topic's "all" feeds must supply before its model is used
@@ -261,20 +262,26 @@ def summarize(desc, headline, limit=220):
     return cut[:end + 1] if end > 80 else cut.rsplit(" ", 1)[0] + "…"
 
 
-def message(headline, summary, link, lane, domain, kind, outlets=0):
+def message(st, kinds):
     """Every post has the same shape:
         🛡 <b>Headline</b>
         Short summary (when the feed gives one)
         🌐 bleepingcomputer.com
         🏷 Trade Press
         🔗 Read article
-    A Big story adds one line on top: 🔥 BIG STORY · covered by N outlets."""
-    lines = [f"🔥 <b>BIG STORY</b> · covered by {outlets} outlets"] if outlets else []
-    lines.append(f"{LANE_ICON.get(lane, '📌')} <b>{html.escape(headline)}</b>")
-    if summary:
-        lines.append(html.escape(summary))
-    lines += [f"🌐 {html.escape(domain)}", f"🏷 {html.escape(kind)}",
+        ▸ Also reported by 3   (collapsed; tap to see each outlet's headline)
+    A story covered by many outlets gets one line on top: 🔥 Covered by N outlets."""
+    dom, link = st["lead"]
+    wide = len(st["outlets"]) >= WIDE_AT.get(st["lane"], WIDE_DEFAULT)
+    lines = [f"🔥 <b>Covered by {len(st['outlets'])} outlets</b>"] if wide else []
+    lines.append(f"{LANE_ICON.get(st['lane'], '📌')} <b>{html.escape(st['title'])}</b>")
+    if st.get("summary"):
+        lines.append(html.escape(st["summary"]))
+    lines += [f"🌐 {html.escape(dom)}", f"🏷 {html.escape(source_kind(dom, kinds))}",
               f'🔗 <a href="{html.escape(link)}">Read article</a>']
+    if st["also"]:
+        rows = [f'<a href="{html.escape(l)}">{html.escape(d)}</a>: {html.escape(h[:100])}' for d, l, h in st["also"]]
+        lines.append(f"<blockquote expandable>Also reported by {len(st['outlets']) - 1}:\n" + "\n".join(rows) + "</blockquote>")
     return "\n".join(lines)
 
 
@@ -303,18 +310,18 @@ def send(chat_id, text, thread=""):
         fields["message_thread_id"] = thread
     where = f"topic {thread}" if thread else ("owner" if OWNER and str(chat_id) == str(OWNER) else "General")
     plain = re.sub(r"<[^>]+>", "", text).split("\n")
-    first_line = f"BIG STORY: {plain[1]}" if "BIG STORY" in plain[0] and len(plain) > 1 else plain[0]
+    first_line = plain[1] if plain[0].startswith("🔥") and len(plain) > 1 else plain[0]
     if DRY:
         print(f"[dry] {where}: {html.unescape(text)}\n")
-        return True
+        return [chat_id, 0]
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
     for _ in range(3):
         try:
-            urllib.request.urlopen(urllib.request.Request(url, data=urllib.parse.urlencode(fields).encode()),
-                                   timeout=30).read()
+            r = json.loads(urllib.request.urlopen(
+                urllib.request.Request(url, data=urllib.parse.urlencode(fields).encode()), timeout=30).read())
             print(f"posted to {where}: {html.unescape(first_line)[:100]}")
             time.sleep(1.1)  # stay under Telegram's per-group rate limit
-            return True
+            return [fields["chat_id"], r["result"]["message_id"]]
         except urllib.error.HTTPError as e:
             body = e.read().decode(errors="replace")
             try:
@@ -329,8 +336,25 @@ def send(chat_id, text, thread=""):
                 time.sleep(int(params.get("retry_after", 5)) + 1)
                 continue
             print(f"telegram error {e.code} posting to {where}: {params or body[:200]}")
-            return False
-    return False
+            return None
+    return None
+
+
+def edit(chat_id, message_id, text):
+    """Update a post in place (Telegram doesn't notify anyone for edits)."""
+    if DRY:
+        print(f"[dry edit] {message_id}: {html.unescape(text)}\n")
+        return
+    fields = {"chat_id": chat_id, "message_id": message_id, "text": text, "parse_mode": "HTML",
+              "link_preview_options": json.dumps({"is_disabled": True})}
+    try:
+        urllib.request.urlopen(urllib.request.Request(f"https://api.telegram.org/bot{TOKEN}/editMessageText",
+                                                      data=urllib.parse.urlencode(fields).encode()), timeout=30).read()
+        time.sleep(1.1)
+    except urllib.error.HTTPError as e:
+        body = e.read().decode(errors="replace")
+        if "not modified" not in body:
+            print(f"telegram edit error {e.code}: {body[:200]}")
 
 
 def dbg(what, item=None, extra=""):
@@ -353,9 +377,9 @@ def run_once():
     state = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
     seen = {k: v for k, v in state.get("seen", {}).items() if v > now}
     seeded = set(state.get("feeds", []))
-    stories = [s for s in state.get("stories", []) if now - s["ts"] < STORY_HOURS * 3600]
+    stories = [s for s in state.get("stories", []) if "id" in s and now - s["ts"] < STORY_HOURS * 3600]
     fails = state.get("fails", {})
-    big_times = [t for t in state.get("big_times", []) if now - t < 86400]
+    queue = state.get("queue", [])  # ids of stories waiting to be posted, oldest first
 
     results = fetch_all(feeds)
     broken, rows, new_feeds = [], [], set()  # rows: (feed, item) for every item fetched
@@ -450,8 +474,8 @@ def run_once():
     seeded |= new_feeds
 
     # Step 6: group into stories, oldest first so the first report leads.
-    candidates = {}  # id(story) -> post: ("new" | "big", story, item, lane)
     vecs = {id(s): [vec(set(mt.split()), set(mx.split())) for mt, mx in s["members"]] for s in stories}
+    changed = set()  # posted stories that gained another outlet this check (their post gets edited)
     for ts, silent, lane, i in sorted(fresh, key=lambda x: x[0]):
         okey = outlet_key(i["dom"])
         v = vec(i["tt"], i["xt"])
@@ -472,53 +496,51 @@ def run_once():
                 vecs[id(best)].append(v)
             if not best.get("summary") and i["summary"]:
                 best["summary"] = i["summary"]  # a later report may carry the summary the first lacked
-            if len(best["links"]) < 5:
-                best["links"].append([i["dom"], i["link"]])
-            need = PROMOTE_AT.get(best["lane"], PROMOTE_DEFAULT)
-            if len(best["outlets"]) >= need and not best["promoted"]:
-                best["promoted"] = True
-                if not silent and len(big_times) < MAX_BIG_PER_DAY:
-                    big_times.append(now)
-                    candidates[id(best)] = ("big", best, i, best["lane"])
+                changed.add(best["id"])
+            if len(best["also"]) < MAX_ALSO:
+                best["also"].append([i["dom"], i["link"], i["head"]])
+            changed.add(best["id"])
             continue
-        s = {"ts": now, "lane": lane, "title": i["head"], "summary": i["summary"], "outlets": [okey], "promoted": False,
-             "members": [[" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))]], "links": [[i["dom"], i["link"]]]}
+        postable = topics[lane][0] or lane in CROSSPOST  # a topic with no thread only posts if crossposted
+        s = {"id": key(i["uid"]), "ts": now, "item_ts": i["ts"] or now, "lane": lane, "title": i["head"],
+             "summary": i["summary"], "lead": [i["dom"], i["link"]], "outlets": [okey], "also": [], "msgs": [],
+             "priority": any(k in i["text"] for k in priority),
+             "members": [[" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))]]}
         stories.append(s)
         vecs[id(s)] = [v]
-        postable = topics[lane][0] or lane in CROSSPOST  # a topic with no thread only posts if crossposted
         dbg(f"new {lane[:4]:4}" if postable else f"held {lane[:3]:3}", i)
         if not silent and postable:
-            candidates[id(s)] = ("new", s, i, lane)
+            queue.append(s["id"])
 
-    # Step 7: cap. Most important first (Big stories, priority words, already multi-outlet), then post oldest first.
-    def importance(c):
-        kind, s, i, lane = c
-        return (kind == "big", any(k in i["text"] for k in priority), len(s["outlets"]), i["ts"] or now)
-    ranked = sorted(candidates.values(), key=importance, reverse=True)
-    chosen = ranked[:MAX_POSTS_PER_RUN]
-    for c in ranked[MAX_POSTS_PER_RUN:]:
-        dbg("capped  ", c[2])
-    for kind, s, i, lane in sorted(chosen, key=lambda c: c[2]["ts"] or now):
-        if kind == "new":
-            msg = message(i["head"], i["summary"], i["link"], lane, i["dom"], source_kind(i["dom"], kinds))
-            thread = topics[lane][0]
-            send(TARGET, msg, thread)
-            if thread and (lane in CROSSPOST or any(k in i["text"] for k in priority)):
-                send(TARGET, msg)  # General also gets security and priority stories
-        else:
-            dom, link = next(((d, l) for d, l in s["links"] if "news.google.com" not in l), s["links"][0])
-            msg = message(s["title"], s.get("summary", ""), link, s["lane"], dom, source_kind(dom, kinds),
-                          len(s["outlets"]))
-            send(TARGET, msg)
+    # Step 7: post from the queue, oldest first, a few per check; anything too old by now is dropped.
+    by_id = {s["id"]: s for s in stories}
+    queue = [q for q in dict.fromkeys(queue) if q in by_id and now - by_id[q]["item_ts"] < MAX_AGE]
+    queue.sort(key=lambda q: by_id[q]["item_ts"])
+    posted = 0
+    while queue and posted < MAX_POSTS_PER_RUN:
+        st = by_id[queue.pop(0)]
+        text, thread = message(st, kinds), topics[st["lane"]][0]
+        for where in ([thread] if thread else []) + ([""] if not thread or st["lane"] in CROSSPOST or st["priority"] else []):
+            m = send(TARGET, text, where)  # its topic, plus General for security and priority stories
+            if m:
+                st["msgs"].append(m)
+        changed.discard(st["id"])
+        posted += 1
+    for sid in changed:  # add the new outlets to posts already in the group
+        st = by_id.get(sid)
+        if st and st["msgs"]:
+            text = message(st, kinds)
+            for chat, mid in st["msgs"]:
+                edit(chat, mid, text)
 
     if broken and OWNER:
         send(OWNER, f"{len(broken)} feed(s) have been failing for a while (wrong address or blocked):\n"
                     + html.escape("\n".join(broken[:30])))
 
     SEEN_FILE.write_text(json.dumps({"seen": seen, "feeds": sorted(seeded), "stories": stories[-400:],
-                                     "fails": fails, "big_times": big_times}))
+                                     "fails": fails, "queue": queue}))
     print(f"feeds={len(results)} failed={sum(1 for r in results if r[2])} items={len(rows)} "
-          f"passed={len(fresh)} silent_feeds={len(new_feeds)} candidates={len(candidates)} posted={len(chosen)}")
+          f"passed={len(fresh)} silent_feeds={len(new_feeds)} posted={posted} waiting={len(queue)} edited={sum(1 for c in changed if by_id.get(c, {}).get("msgs"))}")
 
 
 def main():
