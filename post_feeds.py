@@ -8,10 +8,13 @@ The filter, in the order run_once() applies it:
   4. noise   blocklist.txt: opinion, sponsored, deals, reviews, podcasts, roundups, blocked outlets
   5. lane    the first topic in topics.txt that accepts it. A topic accepts items from its own "all"
              feeds, or items whose wording matches what those feeds publish (a small Naive Bayes
-             model retrained every run), with the topic's keywords as backup
+             model retrained every run), with the topic's keywords as backup. A keyword in the
+             headline of a general news feed is enough unless the wording leans clearly elsewhere
   6. story   only the first report of a story posts. Later reports from other outlets are added
-             to that post (edited in, so no new notification) under a tap-to-open "Also reported by"
-  7. pace    new posts wait in a queue and go out oldest first, at most MAX_POSTS per check
+             to that post (edited in, so no new notification) under a tap-to-open "Also reported by".
+             A story not yet posted moves to an earlier topic when that topic's outlets report it
+  7. pace    new posts wait in a queue and go out oldest first, at most MAX_POSTS per check;
+             widely covered stories go first when posts are backed up
 
 Env: TELEGRAM_BOT_TOKEN, TARGET_CHAT_ID (the group), OWNER_CHAT_ID (optional: broken-feed reports),
      LOOP_SECONDS (>0 = run forever, checking every N seconds), CROSSPOST_TOPICS (default "security"),
@@ -44,6 +47,7 @@ WIDE_AT = {"security": 5}            # outlets before a post gets the 🔥 line 
 WIDE_DEFAULT = 8
 MAX_ALSO = 6                         # other outlets listed under a post
 SAME_TITLE, SAME_TEXT = 0.40, 0.33   # similarity (rare words weigh more) that means "same story"
+TITLE_MIN = float(os.environ.get("TITLE_MIN", "-1.0"))
 LANE_STRONG, LANE_WEAK = 3.0, 1.0    # model score: strong passes alone, weak also needs a keyword
 MIN_TRAIN = 50                       # items a topic's "all" feeds must supply before its model is used
 SEEN_DAYS_UNDATED = 30          # undated items are remembered this many days
@@ -475,7 +479,10 @@ def run_once():
             hit = bool(kw and kw.search(i["text"]))
             if name in models:
                 s = models[name](i["words"])
-                if s >= LANE_STRONG or (s >= LANE_WEAK and hit):
+                # A keyword in the headline of a general news feed counts unless the wording leans clearly
+                # elsewhere; general outlets rarely write like the trade press the model learned from.
+                in_head = hit and feed[1] != "all" and kw.search(i["head"].lower())
+                if s >= LANE_STRONG or (s >= LANE_WEAK and hit) or (in_head and s >= TITLE_MIN):
                     return name
             elif hit and feed[0] in (name, "auto"):
                 return name
@@ -534,6 +541,22 @@ def run_once():
             if okey in best["outlets"] or copy:
                 continue
             best["outlets"].append(okey)
+            order = list(topics)
+            if not best["msgs"] and order.index(lane) < order.index(best["lane"]):
+                # A not-yet-posted story moves to the earlier topic (security first), led by this report:
+                # otherwise a story that broke on crypto sites would hide security outlets' coverage.
+                best["also"].insert(0, [best["lead"][0], best["lead"][1], best["title"]])
+                del best["also"][MAX_ALSO:]
+                best.update(lane=lane, title=i["head"], lead=[i["dom"], i["link"]],
+                            summary=i["summary"] or best["summary"])
+                best["priority"] = best["priority"] or any(k in i["text"] for k in priority)
+                dbg(f"moved to {lane[:4]}", i)
+                if not silent and (topics[lane][0] or lane in CROSSPOST):
+                    queue.append(best["id"])
+                if len(best["members"]) < 4:
+                    best["members"].append([" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))])
+                    vecs[id(best)].append(v)
+                continue
             if len(best["members"]) < 4:  # a story is matched against its first few reports only
                 best["members"].append([" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))])
                 vecs[id(best)].append(v)
@@ -558,7 +581,9 @@ def run_once():
     # Step 7: post from the queue, oldest first, a few per check; anything too old by now is dropped.
     by_id = {s["id"]: s for s in stories}
     queue = [q for q in dict.fromkeys(queue) if q in by_id and now - by_id[q]["item_ts"] < MAX_AGE]
-    queue.sort(key=lambda q: by_id[q]["item_ts"])
+    # Oldest first, except widely covered stories go ahead of the rest when posts are backed up.
+    queue.sort(key=lambda q: (len(by_id[q]["outlets"]) < WIDE_AT.get(by_id[q]["lane"], WIDE_DEFAULT),
+                              by_id[q]["item_ts"]))
     posted = 0
     while queue and posted < MAX_POSTS_PER_RUN:
         st = by_id[queue.pop(0)]

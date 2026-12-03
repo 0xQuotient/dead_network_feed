@@ -7,7 +7,7 @@
 #   - for a topic without enough "all" feeds: a keyword match, from its own feeds only
 # Keywords match whole words; end one with * to include longer words (hack* = hacker, hacked, hacking).
 # Blank thread_id = no topic yet: nothing posts there (security still posts to General).
-security | | cyber*, hack*, breach*, ransomware*, malware*, phishing, exploit*, vulnerab*, zero-day*, 0-day*, cve-*, spyware*, botnet*, ddos, data leak*, stolen data, credential*, password*, encrypt*, cryptograph*, infosec*, intrusion*, threat actor*, backdoor*, trojan*, infostealer*, stealer*, social engineering, security incident*, security flaw*, security bug*, patch*, cisa
+security | | cyber*, hack*, breach*, ransomware*, malware*, phishing, exploit*, vulnerab*, zero-day*, 0-day*, cve-*, spyware*, botnet*, ddos, data leak*, stolen data, credential*, password*, encrypt*, cryptograph*, infosec*, intrusion*, threat actor*, backdoor*, trojan*, infostealer*, stealer*, social engineering, security incident*, security flaw*, security bug*, patched, patches, patching, patch tuesday, cisa
 crypto | | bitcoin*, ethereum*, crypto, cryptocurrenc*, defi, wallet*, stablecoin*, sec, etf*, exchange*, token*, blockchain*
 ai | | openai, anthropic, nvidia, llm*, chatgpt, gemini, ai model*, chip*, gpu*, export control*
 tech | | apple, google, microsoft, meta, linux, open source, startup*, semiconductor*, cloud

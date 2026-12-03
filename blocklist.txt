@@ -16,6 +16,12 @@ opinion:
 op-ed:
 editorial:
 viewpoint:
+jim cramer
+luckovich:
+
+# same words, different meaning (finance)
+zero-day options
+0dte
 
 # sponsored, promotions, shopping
 /sponsored
