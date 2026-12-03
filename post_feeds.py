@@ -17,7 +17,8 @@ Env: TELEGRAM_BOT_TOKEN, TARGET_CHAT_ID (the group), OWNER_CHAT_ID (optional: br
      LOOP_SECONDS (>0 = run forever, checking every N seconds), CROSSPOST_TOPICS (default "security"),
      MAX_AGE_HOURS (default 12), MAX_POSTS (posts per check, default 15; use 2 when always-on),
      DRY_RUN=1 (print instead of posting), DEBUG=1 (explain each decision),
-     FALLBACK=1 (backup copy: posts only if the always-on bot hasn't checked in for 15 minutes).
+     FALLBACK=1 (backup copy: does nothing while the always-on bot checks in; after 15 quiet minutes
+                 it takes over, and its first run records the feeds without posting).
 """
 import hashlib
 import html
@@ -56,9 +57,8 @@ OWNER = os.environ.get("OWNER_CHAT_ID", "")
 DRY = os.environ.get("DRY_RUN") == "1"
 LOOP = int(os.environ.get("LOOP_SECONDS", "0") or 0)
 DEBUG = os.environ.get("DEBUG") == "1"  # print why each new item was or wasn't posted
-FALLBACK = os.environ.get("FALLBACK") == "1"  # GitHub backup: only posts when the always-on bot is quiet
+FALLBACK = os.environ.get("FALLBACK") == "1"  # GitHub backup: only runs when the always-on bot is quiet
 HEARTBEAT_EVERY, HEARTBEAT_STALE = 300, 900   # always-on bot checks in every 5 min; quiet 15 min = down
-SHADOW = False  # set when FALLBACK sees the always-on bot alive: keep memory current, post nothing
 CROSSPOST = {t.strip() for t in os.environ.get("CROSSPOST_TOPICS", "security").split(",") if t.strip()}
 
 FEEDS_FILE = Path(os.environ.get("FEEDS_FILE", "feeds.txt"))
@@ -324,14 +324,15 @@ def heartbeat(now):
         [{"command": "status", "description": f"Feed bot running, last check {stamp} [{int(now)}]"}])})
 
 
-def primary_alive(now):
+def last_beat():
+    """When the always-on bot last checked in (0 = never, or unreadable)."""
     try:
         cmds = api("getMyCommands", {"scope": owner_scope()})
     except Exception as e:
         print(f"heartbeat check failed ({e}); acting as the primary")
-        return False
+        return 0
     m = next((re.search(r"\[(\d+)\]", c["description"]) for c in cmds if c["command"] == "status"), None)
-    return bool(m) and now - int(m.group(1)) < HEARTBEAT_STALE
+    return int(m.group(1)) if m else 0
 
 
 def send(chat_id, text, thread=""):
@@ -340,8 +341,6 @@ def send(chat_id, text, thread=""):
               "link_preview_options": json.dumps({"is_disabled": True})}  # no cards: every post looks the same
     if thread:
         fields["message_thread_id"] = thread
-    if SHADOW:
-        return None  # the always-on bot is handling posts
     where = f"topic {thread}" if thread else ("owner" if OWNER and str(chat_id) == str(OWNER) else "General")
     plain = re.sub(r"<[^>]+>", "", text).split("\n")
     first_line = plain[1] if plain[0].startswith("🔥") and len(plain) > 1 else plain[0]
@@ -376,8 +375,6 @@ def send(chat_id, text, thread=""):
 
 def edit(chat_id, message_id, text):
     """Update a post in place (Telegram doesn't notify anyone for edits)."""
-    if SHADOW:
-        return
     if DRY:
         print(f"[dry edit] {message_id}: {html.unescape(text)}\n")
         return
@@ -403,12 +400,11 @@ def dbg(what, item=None, extra=""):
 def run_once():
     if not DRY and not (TOKEN and TARGET):
         raise SystemExit("Set TELEGRAM_BOT_TOKEN and TARGET_CHAT_ID")
-    global SHADOW
     now = time.time()
-    if FALLBACK and OWNER and not DRY:
-        SHADOW = primary_alive(now)
-        print("always-on bot is running: backup run, nothing will post" if SHADOW
-              else "always-on bot is quiet: this backup run posts")
+    beat = last_beat() if FALLBACK and OWNER and not DRY else 0
+    if now - beat < HEARTBEAT_STALE:
+        print("always-on bot is running: backup has nothing to do")
+        return False
     feeds, topics, kinds = load_feeds(), load_topics(), load_kinds()
     blocked = [b.lower() for b in lines(BLOCK_FILE)] if BLOCK_FILE.exists() else []
     is_domain = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$").match
@@ -421,6 +417,12 @@ def run_once():
     stories = [s for s in state.get("stories", []) if "id" in s and now - s["ts"] < STORY_HOURS * 3600]
     fails = state.get("fails", {})
     queue = state.get("queue", [])  # ids of stories waiting to be posted, oldest first
+    # The always-on bot ran after this backup last did, so it posted things this copy never saw:
+    # record what's out now without posting (no repeats in the group); posts start next run.
+    catch_up = beat > state.get("at", 0)
+    if catch_up:
+        print("backup taking over: recording current news without posting; posts start next run")
+        queue = []
 
     results = fetch_all(feeds)
     broken, rows, new_feeds = [], [], set()  # rows: (feed, item) for every item fetched
@@ -434,7 +436,7 @@ def run_once():
                 broken.append(url)
             continue
         fails.pop(url, None)
-        if url not in seeded:
+        if url not in seeded or catch_up:
             new_feeds.add(url)
         for i in items:
             i["head"] = headline(i)
@@ -578,15 +580,18 @@ def run_once():
         send(OWNER, f"{len(broken)} feed(s) have been failing for a while (wrong address or blocked):\n"
                     + html.escape("\n".join(broken[:30])))
 
-    SEEN_FILE.write_text(json.dumps({"seen": seen, "feeds": sorted(seeded), "stories": stories[-400:],
+    SEEN_FILE.write_text(json.dumps({"at": now, "seen": seen, "feeds": sorted(seeded), "stories": stories[-400:],
                                      "fails": fails, "queue": queue}))
     print(f"feeds={len(results)} failed={sum(1 for r in results if r[2])} items={len(rows)} "
           f"passed={len(fresh)} silent_feeds={len(new_feeds)} posted={posted} waiting={len(queue)} edited={sum(1 for c in changed if by_id.get(c, {}).get("msgs"))}")
+    return True
 
 
 def main():
     if not LOOP:
-        run_once()
+        if run_once() and os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                f.write("ran=1\n")  # tells the workflow to save the bot's memory
         return
     last_beat = 0
     while True:  # always-on mode: one bad cycle never stops the bot

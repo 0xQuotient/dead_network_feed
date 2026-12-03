@@ -1,10 +1,11 @@
 name: feed
-# Backup for the always-on bot on the cloud VM. Every run checks whether the VM bot checked in
-# during the last 15 minutes: if it did, this run only updates its memory and posts nothing;
-# if the VM has gone quiet, this run posts instead.
+# Backup for the always-on bot on the cloud VM. Every 15 minutes it checks whether the VM bot
+# checked in during the last 15 minutes. If it did, the run stops within seconds. If the VM has
+# gone quiet, this run takes over: the first run records current news without posting (so nothing
+# the VM already posted repeats), and later runs post.
 on:
   schedule:
-    - cron: "7-59/10 * * * *"
+    - cron: "7-59/15 * * * *"
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,7 +26,8 @@ jobs:
           path: seen.json
           key: state-${{ github.run_id }}
           restore-keys: state-
-      - run: python post_feeds.py
+      - id: bot
+        run: python post_feeds.py
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TARGET_CHAT_ID: ${{ secrets.TARGET_CHAT_ID }}
@@ -34,7 +36,7 @@ jobs:
           FALLBACK: "1"
           MAX_POSTS: "3"   # paced: at most 3 posts per check, the rest wait for the next one
       - uses: actions/cache/save@v4
-        if: always()
+        if: always() && steps.bot.outputs.ran == '1'
         with:
           path: seen.json
           key: state-${{ github.run_id }}
