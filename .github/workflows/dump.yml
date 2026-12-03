@@ -9,7 +9,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python dump_feeds.py
+      - run: git fetch -q origin main && git checkout -q origin/main -- post_feeds.py feeds.txt sources.txt topics.txt blocklist.txt events.txt priority.txt
+      - run: docker run --rm -v "$PWD:/repo" python:3.12-slim python -u /repo/measure.py
