@@ -16,8 +16,17 @@ opinion:
 op-ed:
 editorial:
 viewpoint:
+here's why
+here’s why
+beyond the headlines
+: explained
+explainer:
 jim cramer
 luckovich:
+
+# same words, different meaning (court cases about sexual exploitation, not hacking)
+sexually exploit
+child exploitation
 
 # same words, different meaning (finance)
 zero-day options

@@ -13,7 +13,10 @@ The filter, in the order run_once() applies it:
   6. story   only the first report of a story posts. Later reports from other outlets are added
              to that post (edited in, so no new notification) under a tap-to-open "Also reported by".
              A story not yet posted moves to an earlier topic when that topic's outlets report it
-  7. post    every new story posts as soon as it's found, oldest first (no queue, no cap)
+  7. matters a story posts the moment it qualifies, oldest first (no queue, no cap):
+             - an incident headline (events.txt) from an established source: right away
+             - an incident headline from an unlisted source: once CONFIRM_EVENT outlets have it
+             - anything else (analysis, research, business news): once CONFIRM_OTHER outlets have it
 
 Env: TELEGRAM_BOT_TOKEN, TARGET_CHAT_ID (the group), OWNER_CHAT_ID (optional: broken-feed reports),
      LOOP_SECONDS (>0 = run forever, checking every N seconds), CROSSPOST_TOPICS (default "security"),
@@ -69,6 +72,9 @@ SOURCES_FILE = Path(os.environ.get("SOURCES_FILE", "sources.txt"))
 TOPICS_FILE = Path(os.environ.get("TOPICS_FILE", "topics.txt"))
 PRIORITY_FILE = Path(os.environ.get("PRIORITY_FILE", "priority.txt"))
 BLOCK_FILE = Path(os.environ.get("BLOCK_FILE", "blocklist.txt"))
+EVENTS_FILE = Path(os.environ.get("EVENTS_FILE", "events.txt"))
+CONFIRM_EVENT = int(os.environ.get("CONFIRM_EVENT", "2"))  # outlets needed: incident, unlisted source
+CONFIRM_OTHER = int(os.environ.get("CONFIRM_OTHER", "3"))  # outlets needed: not an incident
 
 ATOM = "{http://www.w3.org/2005/Atom}"
 DC = "{http://purl.org/dc/elements/1.1/}"
@@ -413,12 +419,13 @@ def run_once():
     block_domains = [b for b in blocked if is_domain(b)]
     blocked = [b for b in blocked if not is_domain(b)]
     priority = [k.lower() for k in lines(PRIORITY_FILE)] if PRIORITY_FILE.exists() else []
+    events = keyword_re([w.strip().lower() for l in lines(EVENTS_FILE) for w in l.split(",") if w.strip()]
+                        ) if EVENTS_FILE.exists() else None
     state = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
     seen = {k: v for k, v in state.get("seen", {}).items() if v > now}
     seeded = set(state.get("feeds", []))
     stories = [s for s in state.get("stories", []) if "id" in s and now - s["ts"] < STORY_HOURS * 3600]
     fails = state.get("fails", {})
-    new = []  # ids of stories found this check, posted at the end
     # The always-on bot ran after this backup last did, so it posted things this copy never saw:
     # record what's out now without posting (no repeats in the group); posts start next run.
     catch_up = beat > state.get("at", 0)
@@ -497,6 +504,15 @@ def run_once():
     def key(s):
         return hashlib.sha1(s.encode()).hexdigest()[:12]
 
+    def postable(lane):  # a topic with no thread only posts if crossposted
+        return bool(topics[lane][0] or lane in CROSSPOST)
+
+    def need(i):  # how many outlets must report a story before it posts
+        if not (events and events.search(i["head"].lower())):
+            return CONFIRM_OTHER
+        listed = next((k for suffix, k in kinds if i["dom"].endswith(suffix)), None)
+        return 1 if listed and listed not in ("Company", "Research", "Database") else CONFIRM_EVENT
+
     # Steps 1-5: fresh, new, seeded, noise, lane.
     fresh = []
     for feed, i in rows:
@@ -548,12 +564,12 @@ def run_once():
                             summary=i["summary"] or best["summary"])
                 best["priority"] = best["priority"] or any(k in i["text"] for k in priority)
                 dbg(f"moved to {lane[:4]}", i)
-                if not silent and (topics[lane][0] or lane in CROSSPOST):
-                    new.append(best["id"])
+                best["need"] = min(best.get("need", 99), need(i))
                 if len(best["members"]) < 4:
                     best["members"].append([" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))])
                     vecs[id(best)].append(v)
                 continue
+            best["need"] = min(best.get("need", 99), need(i))  # an incident report can make it post now
             if len(best["members"]) < 4:  # a story is matched against its first few reports only
                 best["members"].append([" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))])
                 vecs[id(best)].append(v)
@@ -564,22 +580,21 @@ def run_once():
                 best["also"].append([i["dom"], i["link"], i["head"]])
             changed.add(best["id"])
             continue
-        postable = topics[lane][0] or lane in CROSSPOST  # a topic with no thread only posts if crossposted
         s = {"id": key(i["uid"]), "ts": now, "item_ts": i["ts"] or now, "lane": lane, "title": i["head"],
              "summary": i["summary"], "lead": [i["dom"], i["link"]], "outlets": [okey], "also": [], "msgs": [],
-             "priority": any(k in i["text"] for k in priority),
+             "priority": any(k in i["text"] for k in priority), "post": not silent, "need": need(i),
              "members": [[" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))]]}
         stories.append(s)
         vecs[id(s)] = [v]
-        dbg(f"new {lane[:4]:4}" if postable else f"held {lane[:3]:3}", i)
-        if not silent and postable:
-            new.append(s["id"])
+        dbg(f"new {lane[:4]:4}" if postable(lane) else f"held {lane[:3]:3}", i, f"(needs {s['need']})")
 
-    # Step 7: post every new story now, oldest first.
+    # Step 7: post every story that matters now (see the top of this file), oldest first.
     by_id = {s["id"]: s for s in stories}
+    due = [s for s in stories if s.get("post") and postable(s["lane"]) and now - s["item_ts"] < MAX_AGE
+           and len(s["outlets"]) >= s.get("need", 99)]
     posted = 0
-    for sid in sorted(dict.fromkeys(new), key=lambda q: by_id[q]["item_ts"]):
-        st = by_id[sid]
+    for st in sorted(due, key=lambda s: s["item_ts"]):
+        st["post"] = False  # one attempt per story
         text, thread = message(st, kinds), topics[st["lane"]][0]
         for where in ([thread] if thread else []) + ([""] if not thread or st["lane"] in CROSSPOST or st["priority"] else []):
             m = send(TARGET, text, where)  # its topic, plus General for security and priority stories
