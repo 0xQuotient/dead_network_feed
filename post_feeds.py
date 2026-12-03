@@ -13,12 +13,11 @@ The filter, in the order run_once() applies it:
   6. story   only the first report of a story posts. Later reports from other outlets are added
              to that post (edited in, so no new notification) under a tap-to-open "Also reported by".
              A story not yet posted moves to an earlier topic when that topic's outlets report it
-  7. pace    new posts wait in a queue and go out oldest first, at most MAX_POSTS per check;
-             widely covered stories go first when posts are backed up
+  7. post    every new story posts as soon as it's found, oldest first (no queue, no cap)
 
 Env: TELEGRAM_BOT_TOKEN, TARGET_CHAT_ID (the group), OWNER_CHAT_ID (optional: broken-feed reports),
      LOOP_SECONDS (>0 = run forever, checking every N seconds), CROSSPOST_TOPICS (default "security"),
-     MAX_AGE_HOURS (default 12), MAX_POSTS (posts per check, default 15; use 2 when always-on),
+     MAX_AGE_HOURS (default 12),
      DRY_RUN=1 (print instead of posting), DEBUG=1 (explain each decision),
      FALLBACK=1 (backup copy: does nothing while the always-on bot checks in; after 15 quiet minutes
                  it takes over, and its first run records the feeds without posting).
@@ -40,7 +39,6 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
-MAX_POSTS_PER_RUN = int(os.environ.get("MAX_POSTS", "15"))
 MAX_AGE = float(os.environ.get("MAX_AGE_HOURS", "12")) * 3600
 STORY_HOURS = 24
 WIDE_AT = {"security": 5}            # outlets before a post gets the 🔥 line (other topics: 8)
@@ -420,13 +418,12 @@ def run_once():
     seeded = set(state.get("feeds", []))
     stories = [s for s in state.get("stories", []) if "id" in s and now - s["ts"] < STORY_HOURS * 3600]
     fails = state.get("fails", {})
-    queue = state.get("queue", [])  # ids of stories waiting to be posted, oldest first
+    new = []  # ids of stories found this check, posted at the end
     # The always-on bot ran after this backup last did, so it posted things this copy never saw:
     # record what's out now without posting (no repeats in the group); posts start next run.
     catch_up = beat > state.get("at", 0)
     if catch_up:
         print("backup taking over: recording current news without posting; posts start next run")
-        queue = []
 
     results = fetch_all(feeds)
     broken, rows, new_feeds = [], [], set()  # rows: (feed, item) for every item fetched
@@ -552,7 +549,7 @@ def run_once():
                 best["priority"] = best["priority"] or any(k in i["text"] for k in priority)
                 dbg(f"moved to {lane[:4]}", i)
                 if not silent and (topics[lane][0] or lane in CROSSPOST):
-                    queue.append(best["id"])
+                    new.append(best["id"])
                 if len(best["members"]) < 4:
                     best["members"].append([" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))])
                     vecs[id(best)].append(v)
@@ -576,17 +573,13 @@ def run_once():
         vecs[id(s)] = [v]
         dbg(f"new {lane[:4]:4}" if postable else f"held {lane[:3]:3}", i)
         if not silent and postable:
-            queue.append(s["id"])
+            new.append(s["id"])
 
-    # Step 7: post from the queue, oldest first, a few per check; anything too old by now is dropped.
+    # Step 7: post every new story now, oldest first.
     by_id = {s["id"]: s for s in stories}
-    queue = [q for q in dict.fromkeys(queue) if q in by_id and now - by_id[q]["item_ts"] < MAX_AGE]
-    # Oldest first, except widely covered stories go ahead of the rest when posts are backed up.
-    queue.sort(key=lambda q: (len(by_id[q]["outlets"]) < WIDE_AT.get(by_id[q]["lane"], WIDE_DEFAULT),
-                              by_id[q]["item_ts"]))
     posted = 0
-    while queue and posted < MAX_POSTS_PER_RUN:
-        st = by_id[queue.pop(0)]
+    for sid in sorted(dict.fromkeys(new), key=lambda q: by_id[q]["item_ts"]):
+        st = by_id[sid]
         text, thread = message(st, kinds), topics[st["lane"]][0]
         for where in ([thread] if thread else []) + ([""] if not thread or st["lane"] in CROSSPOST or st["priority"] else []):
             m = send(TARGET, text, where)  # its topic, plus General for security and priority stories
@@ -606,9 +599,9 @@ def run_once():
                     + html.escape("\n".join(broken[:30])))
 
     SEEN_FILE.write_text(json.dumps({"at": now, "seen": seen, "feeds": sorted(seeded), "stories": stories[-400:],
-                                     "fails": fails, "queue": queue}))
+                                     "fails": fails}))
     print(f"feeds={len(results)} failed={sum(1 for r in results if r[2])} items={len(rows)} "
-          f"passed={len(fresh)} silent_feeds={len(new_feeds)} posted={posted} waiting={len(queue)} edited={sum(1 for c in changed if by_id.get(c, {}).get("msgs"))}")
+          f"passed={len(fresh)} silent_feeds={len(new_feeds)} posted={posted} edited={sum(1 for c in changed if by_id.get(c, {}).get("msgs"))}")
     return True
 
 

@@ -34,7 +34,6 @@ jobs:
           OWNER_CHAT_ID: ${{ secrets.OWNER_CHAT_ID }}
           DEBUG: "1"
           FALLBACK: "1"
-          MAX_POSTS: "3"   # paced: at most 3 posts per check, the rest wait for the next one
       - uses: actions/cache/save@v4
         if: always() && steps.bot.outputs.ran == '1'
         with:
