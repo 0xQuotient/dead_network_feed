@@ -1,4 +1,5 @@
 name: feed
+# Actions are pinned to exact commits (a version tag can be moved to different code; a commit can't).
 # Backup for the always-on bot on the cloud VM, started every 5 minutes by cron-job.org (GitHub's own
 # timer below rarely fires for this repo; it is kept in case it starts working). First step: has the
 # VM bot checked in during the last 15 minutes? If so the run ends there, in seconds. If not, this
@@ -8,14 +9,16 @@ on:
     - cron: "2-59/5 * * * *"
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: read  # read-only: this workflow never changes the repo
 concurrency: feed
 jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - id: vm
         run: python3 post_feeds.py
         env:
@@ -25,7 +28,7 @@ jobs:
       # The bot's memory (what it has seen and posted) lives in GitHub's cache between runs.
       # If it's ever lost, the bot still knows from the VM's check-in what was already covered.
       - if: steps.vm.outputs.alive != '1'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: seen.json
           key: state-${{ github.run_id }}
@@ -39,7 +42,7 @@ jobs:
           OWNER_CHAT_ID: ${{ secrets.OWNER_CHAT_ID }}
           FALLBACK: "1"
       - if: always() && steps.bot.outputs.ran == '1'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: seen.json
           key: state-${{ github.run_id }}

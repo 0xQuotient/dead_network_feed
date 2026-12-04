@@ -66,9 +66,15 @@ SLOW_HOSTS = {"news.google.com": 120}  # fetched one at a time, and at most ever
 FAIL_AFTER = int(os.environ.get("FAIL_AFTER_SECONDS", "1800"))  # report a feed after failing this long
 UA = "Mozilla/5.0 (compatible; DeadNetworkFeed/1.0)"
 
-TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-TARGET = os.environ.get("TARGET_CHAT_ID", "")
-OWNER = os.environ.get("OWNER_CHAT_ID", "")
+TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+TARGET = os.environ.get("TARGET_CHAT_ID", "").strip()
+OWNER = os.environ.get("OWNER_CHAT_ID", "").strip()
+MAX_BYTES, MAX_SECONDS = 5_000_000, 60  # per response: a broken or hostile site can't exhaust memory or hang
+
+
+def safe(e):
+    """An error message fit for public logs: the bot token never appears in it."""
+    return str(e).replace(TOKEN, "<token>") if TOKEN else str(e)
 DRY = os.environ.get("DRY_RUN") == "1"
 LOOP = int(os.environ.get("LOOP_SECONDS", "0") or 0)
 if LOOP:
@@ -141,7 +147,7 @@ def parse(xml_bytes):
                     "cats": " ".join(c.get("term", "") for c in en.findall(ATOM + "category")),
                     "ts": parse_time(en.findtext(ATOM + "published") or en.findtext(ATOM + "updated")),
                     "site": ""})
-    return [i for i in out if i["uid"] and i["link"]]
+    return [i for i in out if i["uid"] and i["link"].lower().startswith(("https://", "http://"))]
 
 
 def http(req, timeout=30):
@@ -149,9 +155,14 @@ def http(req, timeout=30):
     warnings at exit). An HTTP error keeps its body readable as e.body."""
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.read(), r.headers
+            body, start = b"", time.time()
+            while chunk := r.read(65536):
+                body += chunk
+                if len(body) > MAX_BYTES or time.time() - start > MAX_SECONDS:
+                    raise ValueError(f"response over {MAX_BYTES // 1_000_000} MB or {MAX_SECONDS} s; skipped")
+            return body, r.headers
     except urllib.error.HTTPError as e:
-        e.body = e.read()
+        e.body = e.read(MAX_BYTES)
         e.close()
         raise
 
@@ -311,15 +322,19 @@ def message(st, kinds):
     dom, link = st["lead"]
     wide = len(st["outlets"]) >= WIDE_AT.get(st["lane"], WIDE_DEFAULT)
     lines = [f"🔥 <b>Covered by {len(st['outlets'])} outlets</b>"] if wide else []
-    lines.append(f"{LANE_ICON.get(st['lane'], '📌')} <b>{html.escape(st['title'])}</b>")
+    lines.append(f"{LANE_ICON.get(st['lane'], '📌')} <b>{html.escape(st['title'][:300])}</b>")
     if st.get("summary"):
         lines.append(html.escape(st["summary"]))
     lines += [f"🌐 {html.escape(dom)}", f"🏷 {html.escape(source_kind(dom, kinds))}",
               f'🔗 <a href="{html.escape(link)}">Read article</a>']
-    if st["also"]:
-        rows = [f'<a href="{html.escape(l)}">{html.escape(d)}</a>: {html.escape(h[:100])}' for d, l, h in st["also"]]
-        lines.append(f"<blockquote expandable>Also reported by {len(st['outlets']) - 1}:\n" + "\n".join(rows) + "</blockquote>")
-    return "\n".join(lines)
+    text = "\n".join(lines)
+    rows = [f'<a href="{html.escape(l)}">{html.escape(d)}</a>: {html.escape(h[:100])}' for d, l, h in st["also"]
+            if len(l) < 500]
+    while rows and len(text) + sum(len(r) + 1 for r in rows) > 3900:  # Telegram's limit is 4096
+        rows.pop()
+    if rows:
+        text += f"\n<blockquote expandable>Also reported by {len(st['outlets']) - 1}:\n" + "\n".join(rows) + "</blockquote>"
+    return text
 
 
 def train(pos, neg):
@@ -364,7 +379,7 @@ def read_stamp(backup):
     try:
         cmds = api("getMyCommands", {"scope": owner_scope(), "language_code": BACKUP_LANG if backup else ""})
     except Exception as e:
-        print(f"check-in read failed ({e})")
+        print(f"check-in read failed ({safe(e)})")
         return 0
     m = next((re.search(r"\[(\d+)\]", c["description"]) for c in cmds if c["command"] == "status"), None)
     return int(m.group(1)) if m else 0
@@ -436,7 +451,12 @@ def run_once():
         raise SystemExit("Set TELEGRAM_BOT_TOKEN and TARGET_CHAT_ID")
     global LAST_STAMP
     now = time.time()
-    state = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
+    try:
+        state = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
+    except ValueError:  # damaged (e.g. power lost mid-save in an old version): keep it aside, start fresh
+        SEEN_FILE.replace(SEEN_FILE.with_suffix(".damaged"))
+        print("memory file was damaged; set aside, starting fresh (first check records without posting)")
+        state = {}
     other = 0  # when the other copy last checked, if it may have posted things this copy never saw
     if OWNER and not DRY:
         if FALLBACK:
@@ -693,9 +713,11 @@ def run_once():
             stamp(now, backup=FALLBACK)
             LAST_STAMP = now
         except Exception as e:
-            print(f"check-in failed ({e})")
-    SEEN_FILE.write_text(json.dumps({"at": now, "seen": seen, "feeds": sorted(seeded), "stories": stories[-400:],
+            print(f"check-in failed ({safe(e)})")
+    tmp = SEEN_FILE.with_suffix(".tmp")  # write then rename: a crash mid-save never leaves a half file
+    tmp.write_text(json.dumps({"at": now, "seen": seen, "feeds": sorted(seeded), "stories": stories[-400:],
                                      "fails": fails}))
+    tmp.replace(SEEN_FILE)
     print(f"feeds={len(results)} failed={sum(1 for r in results if r[2])} items={len(rows)} "
           f"passed={len(fresh)} silent_feeds={len(new_feeds)} posted={posted} edited={sum(1 for c in changed if by_id.get(c, {}).get("msgs"))}")
     return True
@@ -718,7 +740,7 @@ def main():
         try:
             run_once()
         except Exception as e:
-            print(f"cycle error: {e}")
+            print(f"cycle error: {safe(e)}")
         time.sleep(LOOP)
 
 
