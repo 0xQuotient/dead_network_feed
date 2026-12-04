@@ -74,7 +74,7 @@ tech | filter | https://news.google.com/rss/search?q=site:reuters.com+technology
 # ---- markets, regulation, geopolitics (tech-relevant) ----
 tech | all | https://www.sec.gov/news/pressreleases.rss
 tech | filter | https://www.cnbc.com/id/19854910/device/rss/rss.html
-tech | filter | http://feeds.marketwatch.com/marketwatch/topstories/
+tech | filter | https://feeds.content.dowjones.io/public/rss/mw_topstories
 tech | filter | https://www.federalreserve.gov/feeds/press_all.xml
 tech | filter | https://feeds.bbci.co.uk/news/business/rss.xml
 tech | filter | https://feeds.bbci.co.uk/news/world/rss.xml
