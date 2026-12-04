@@ -150,11 +150,23 @@ def parse(xml_bytes):
     return [i for i in out if i["uid"] and i["link"].lower().startswith(("https://", "http://"))]
 
 
+class HttpsOnlyRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow redirects, but never from an https address down to plain http (readable and changeable
+    by anyone on the network path)."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if req.full_url.startswith("https://") and not newurl.startswith("https://"):
+            raise urllib.error.HTTPError(newurl, code, "redirect from https to plain http refused", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+OPENER = urllib.request.build_opener(HttpsOnlyRedirects)
+
+
 def http(req, timeout=30):
     """Body and headers of a request, with the connection always closed (left open, Python 3.14 prints
     warnings at exit). An HTTP error keeps its body readable as e.body."""
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with OPENER.open(req, timeout=timeout) as r:
             body, start = b"", time.time()
             while chunk := r.read(65536):
                 body += chunk
@@ -278,14 +290,8 @@ def headline(item):
 
 
 def domain_of(item):
-    """The publisher's domain, e.g. 'reuters.com' (Google News items carry it in <source url>). The real
-    host only: never 'reuters.com@evil.example' (that link goes to evil.example), and lookalike letters
-    (a Cyrillic 'е' in 'rеuters.com') shown in their raw xn-- form so they can't pass as the real name."""
-    host = (urllib.parse.urlparse(item["site"] or item["link"]).hostname or "").removeprefix("www.")
-    try:
-        return host.encode("idna").decode("ascii")
-    except UnicodeError:
-        return host
+    """The publisher's domain, e.g. 'reuters.com' (Google News items carry it in <source url>)."""
+    return urllib.parse.urlparse(item["site"] or item["link"]).netloc.lower().removeprefix("www.")
 
 
 def outlet_key(domain):
