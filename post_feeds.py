@@ -278,8 +278,14 @@ def headline(item):
 
 
 def domain_of(item):
-    """The publisher's domain, e.g. 'reuters.com' (Google News items carry it in <source url>)."""
-    return urllib.parse.urlparse(item["site"] or item["link"]).netloc.lower().removeprefix("www.")
+    """The publisher's domain, e.g. 'reuters.com' (Google News items carry it in <source url>). The real
+    host only: never 'reuters.com@evil.example' (that link goes to evil.example), and lookalike letters
+    (a Cyrillic 'е' in 'rеuters.com') shown in their raw xn-- form so they can't pass as the real name."""
+    host = (urllib.parse.urlparse(item["site"] or item["link"]).hostname or "").removeprefix("www.")
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return host
 
 
 def outlet_key(domain):

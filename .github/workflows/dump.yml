@@ -8,5 +8,7 @@ jobs:
   run:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - run: python3 dump_feeds.py
+      - run: |
+          for u in https://feeds.marketwatch.com/marketwatch/topstories/ https://feeds.content.dowjones.io/public/rss/mw_topstories http://feeds.marketwatch.com/marketwatch/topstories/; do
+            echo "== $u"; curl -sS -o /tmp/f.xml -w "status=%{http_code} final=%{url_effective} redirects=%{num_redirects} bytes=%{size_download}\n" -L --max-time 20 -A "Mozilla/5.0 (compatible; DeadNetworkFeed/1.0)" "$u"; grep -o "<title>[^<]*</title>" /tmp/f.xml | sed -n 2,3p
+          done
