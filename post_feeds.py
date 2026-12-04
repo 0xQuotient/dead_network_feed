@@ -61,6 +61,8 @@ TARGET = os.environ.get("TARGET_CHAT_ID", "")
 OWNER = os.environ.get("OWNER_CHAT_ID", "")
 DRY = os.environ.get("DRY_RUN") == "1"
 LOOP = int(os.environ.get("LOOP_SECONDS", "0") or 0)
+if LOOP:
+    LOOP = max(LOOP, 30)  # never faster: at 30 s the bot sends ~20 GiB a month, a tenth of the free 200 GiB
 DEBUG = os.environ.get("DEBUG") == "1"  # print why each new item was or wasn't posted
 FALLBACK = os.environ.get("FALLBACK") == "1"  # GitHub backup: only runs when the always-on bot is quiet
 HEARTBEAT_EVERY, HEARTBEAT_STALE = 60, 900   # always-on bot checks in every minute; quiet 15 min = down
