@@ -9,11 +9,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: git fetch -q origin main && git checkout -q origin/main -- . && python3 --version
-      - id: vm
-        run: python3 post_feeds.py
-        env:
-          CHECK_ONLY: "1"
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          OWNER_CHAT_ID: ${{ secrets.OWNER_CHAT_ID }}
-      - run: echo "alive output = '${{ steps.vm.outputs.alive }}' (expect 0 while no VM is running)"
+      - run: python3 dump_feeds.py

@@ -16,6 +16,27 @@ opinion:
 op-ed:
 editorial:
 viewpoint:
+<<<<<<< Updated upstream
+=======
+in other news
+wake-up call
+wake up call
+here's why
+here’s why
+beyond the headlines
+: explained
+explainer:
+jim cramer
+luckovich:
+
+# same words, different meaning (court cases about sexual exploitation, not hacking)
+sexually exploit
+child exploitation
+
+# same words, different meaning (finance)
+zero-day options
+0dte
+>>>>>>> Stashed changes
 
 # sponsored, promotions, shopping
 /sponsored
