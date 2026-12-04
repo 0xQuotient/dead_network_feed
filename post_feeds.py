@@ -48,6 +48,16 @@ WIDE_AT = {"security": 5}            # outlets before a post gets the 🔥 line 
 WIDE_DEFAULT = 8
 MAX_ALSO = 6                         # other outlets listed under a post
 SAME_TITLE, SAME_TEXT = 0.40, 0.33   # similarity (rare words weigh more) that means "same story"
+NAME_DF = int(os.environ.get("NAME_DF", "8"))  # a word in at most this many articles a week is a name
+# Places are capitalized like names but shared by unrelated incidents ("Canada sanctions" vs "Canada breach").
+PLACES = set("""america american usa uk britain british england english europe european eu canada canadian
+mexico russia russian ukraine ukrainian china chinese japan japanese korea korean north south india indian
+israel israeli iran iranian germany german france french italy italian spain spanish netherland dutch
+australia australian brazil brazilian taiwan taiwanese singapore africa african asia asian gaza turkey
+turkish poland polish sweden swedish swiss switzerland greece greek romania romanian ireland irish scotland
+scottish belgium nigeria ghana kenya egypt saudi arabia uae dubai qatar pakistan vietnam indonesia
+philippine thailand malaysia hong kong zealand california texas washington york london paris berlin tokyo
+beijing moscow kyiv brussels""".split())
 TITLE_MIN = float(os.environ.get("TITLE_MIN", "-1.0"))
 LANE_STRONG, LANE_WEAK = 3.0, 1.0    # model score: strong passes alone, weak also needs a keyword
 MIN_TRAIN = 50                       # items a topic's "all" feeds must supply before its model is used
@@ -134,6 +144,18 @@ def parse(xml_bytes):
     return [i for i in out if i["uid"] and i["link"]]
 
 
+def http(req, timeout=30):
+    """Body and headers of a request, with the connection always closed (left open, Python 3.14 prints
+    warnings at exit). An HTTP error keeps its body readable as e.body."""
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read(), r.headers
+    except urllib.error.HTTPError as e:
+        e.body = e.read()
+        e.close()
+        raise
+
+
 def fetch(url):
     """A feed's items. Reuses the last result if the feed is unchanged (HTTP 304) or was checked
     too recently (SLOW_HOSTS); both only happen in loop mode, where CACHE survives between checks."""
@@ -146,11 +168,10 @@ def fetch(url):
     if c.get("lm"):
         headers["If-Modified-Since"] = c["lm"]
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=20) as r:
-            items = parse(r.read())
-            CACHE[url] = {"etag": r.headers.get("ETag", ""), "lm": r.headers.get("Last-Modified", ""),
-                          "items": items, "at": time.time()}
-            return items
+        body, h = http(urllib.request.Request(url, headers=headers), timeout=20)
+        items = parse(body)
+        CACHE[url] = {"etag": h.get("ETag", ""), "lm": h.get("Last-Modified", ""), "items": items, "at": time.time()}
+        return items
     except urllib.error.HTTPError as e:
         if e.code == 304 and "items" in c:
             c["at"] = time.time()
@@ -321,7 +342,7 @@ def train(pos, neg):
 def api(method, fields):
     req = urllib.request.Request(f"https://api.telegram.org/bot{TOKEN}/{method}",
                                  data=urllib.parse.urlencode(fields).encode())
-    return json.loads(urllib.request.urlopen(req, timeout=30).read())["result"]
+    return json.loads(http(req)[0])["result"]
 
 
 def owner_scope():
@@ -364,13 +385,12 @@ def send(chat_id, text, thread=""):
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
     for _ in range(3):
         try:
-            r = json.loads(urllib.request.urlopen(
-                urllib.request.Request(url, data=urllib.parse.urlencode(fields).encode()), timeout=30).read())
+            r = json.loads(http(urllib.request.Request(url, data=urllib.parse.urlencode(fields).encode()))[0])
             print(f"posted to {where}: {html.unescape(first_line)[:100]}")
             time.sleep(1.1)  # stay under Telegram's per-group rate limit
             return [fields["chat_id"], r["result"]["message_id"]]
         except urllib.error.HTTPError as e:
-            body = e.read().decode(errors="replace")
+            body = e.body.decode(errors="replace")
             try:
                 params = json.loads(body).get("parameters", {})
             except ValueError:
@@ -395,11 +415,11 @@ def edit(chat_id, message_id, text):
     fields = {"chat_id": chat_id, "message_id": message_id, "text": text, "parse_mode": "HTML",
               "link_preview_options": json.dumps({"is_disabled": True})}
     try:
-        urllib.request.urlopen(urllib.request.Request(f"https://api.telegram.org/bot{TOKEN}/editMessageText",
-                                                      data=urllib.parse.urlencode(fields).encode()), timeout=30).read()
+        http(urllib.request.Request(f"https://api.telegram.org/bot{TOKEN}/editMessageText",
+                                    data=urllib.parse.urlencode(fields).encode()))
         time.sleep(1.1)
     except urllib.error.HTTPError as e:
-        body = e.read().decode(errors="replace")
+        body = e.body.decode(errors="replace")
         if "not modified" not in body:
             print(f"telegram edit error {e.code}: {body[:200]}")
 
@@ -466,15 +486,35 @@ def run_once():
             head_words = tokens(i["head"])
             i["words"] = head_words | tokens(desc)  # for the topic models
             # For story matching, words are cut to 5 letters so canada/canadian and cyber/cyberattack match.
+            i["hw"] = head_words
             i["tt"] = {w[:5] for w in head_words}
             i["xt"] = {w[:5] for w in i["words"]}
             i["text"] = f"{i['head']} {desc}".lower()
             i["summary"] = summarize(i["desc"], i["head"])
             rows.append((feed, i))
 
+    def incident(head):  # the headline says something just happened (events.txt)
+        return bool(events and events.search(head.lower()))
+
     # Word rarity (last 7 days of everything fetched) and one relevance model per topic (last 30 days).
     week = [i for _, i in rows if i["ts"] is None or now - i["ts"] < 7 * 86400]
     df = Counter(w for i in week for w in i["xt"])
+    # Names, for story matching: whole headline words that are rare this week, never seen in lowercase
+    # in any headline or summary ("emails" is, "DoorDash" isn't), and not incident or topic words.
+    head_df = Counter(w for i in week for w in i["hw"])
+    incident_df = Counter(w for i in week if incident(i["head"]) for w in i["hw"])
+    def prose(text):  # without links and domains, where names appear in lowercase (doordash.com)
+        return " ".join(x for x in text.split() if "/" not in x and "." not in x.strip(".,;:!?\"'()"))
+    lower = {t for i in week for text in (i["head"], prose(clean(i["desc"])))
+             for w in re.findall(r"[A-Za-z][A-Za-z0-9]*", text)[1:] if w[0].islower() for t in tokens(w)}
+    vocab = [r for r in [events] + [kw for _, kw in topics.values()] if r]
+
+    def names(i):
+        # Rare, or in the news mostly for an incident: 80%+ of its headlines are incidents (DoorDash, Roche
+        # on their breach days), unlike everyday names (Microsoft, Google: under 30%).
+        return {w for w in i["hw"] if len(w) > 2 and not w.isdigit() and w not in lower and w not in PLACES
+                and (head_df[w] <= NAME_DF or incident_df[w] >= 0.8 * head_df[w])
+                and not any(r.search(w) for r in vocab)}
     weight = {}
 
     def w2(w):  # squared rarity weight; rare words (names, CVE numbers) count far more than common ones
@@ -521,7 +561,7 @@ def run_once():
         return bool(topics[lane][0] or lane in CROSSPOST)
 
     def need(i):  # how many outlets must report a story before it posts
-        if not (events and events.search(i["head"].lower())):
+        if not incident(i["head"]):
             return CONFIRM_OTHER
         listed = next((k for suffix, k in kinds if i["dom"].endswith(suffix)), None)
         return 1 if listed and listed not in ("Company", "Research", "Database") else CONFIRM_EVENT
@@ -562,6 +602,15 @@ def run_once():
                 x = sim(v, m)
                 if x > best_s:
                     best, best_s = s, x
+        if not (best and best_s >= 1.0) and incident(i["head"]):
+            # Incident headlines sharing a rare name (DoorDash, Roche) are the same incident even when
+            # worded differently ("DoorDash confirms breach" / "DoorDash uncovered AI cyberattack").
+            mine = names(i)
+            for s in stories:  # against each story's first headline only, so stories can't chain
+                if mine & set(s.get("names", [])) and incident(s["title"]):
+                    best, best_s = s, 1.0
+                    dbg("same name", i, f'-> {s["title"][:60]}')
+                    break
         if best and best_s >= 1.0:
             copy = any(m[0] == i["tt"] for m in vecs[id(best)])  # syndicated copy: same headline
             dbg("same as ", i, f'-> {best["title"][:60]}')
@@ -598,7 +647,7 @@ def run_once():
             continue
         s = {"id": key(i["uid"]), "ts": now, "item_ts": i["ts"] or now, "lane": lane, "title": i["head"],
              "summary": i["summary"], "lead": [i["dom"], i["link"]], "outlets": [okey], "also": [], "msgs": [],
-             "priority": any(k in i["text"] for k in priority), "post": not silent or bool(cut), "need": need(i),
+             "priority": any(k in i["text"] for k in priority), "post": not silent or bool(cut), "need": need(i), "names": sorted(names(i)),
              "members": [[" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))]]}
         if silent and cut:
             s["cov"] = 1
