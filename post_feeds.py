@@ -63,7 +63,9 @@ DRY = os.environ.get("DRY_RUN") == "1"
 LOOP = int(os.environ.get("LOOP_SECONDS", "0") or 0)
 DEBUG = os.environ.get("DEBUG") == "1"  # print why each new item was or wasn't posted
 FALLBACK = os.environ.get("FALLBACK") == "1"  # GitHub backup: only runs when the always-on bot is quiet
-HEARTBEAT_EVERY, HEARTBEAT_STALE = 300, 900   # always-on bot checks in every 5 min; quiet 15 min = down
+HEARTBEAT_EVERY, HEARTBEAT_STALE = 60, 900   # always-on bot checks in every minute; quiet 15 min = down
+BACKUP_LANG = "eo"  # the backup's own check-in lives in a separate command list (unused language: Esperanto)
+LAST_STAMP = 0
 CROSSPOST = {t.strip() for t in os.environ.get("CROSSPOST_TOPICS", "security").split(",") if t.strip()}
 
 FEEDS_FILE = Path(os.environ.get("FEEDS_FILE", "feeds.txt"))
@@ -324,20 +326,22 @@ def owner_scope():
     return json.dumps({"type": "chat", "chat_id": int(OWNER)})
 
 
-def heartbeat(now):
-    """The always-on bot leaves its last check time on itself, as a /status command only the owner
-    sees in their DM with the bot. The GitHub backup reads it to know whether to stay quiet."""
-    stamp = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(now))
-    api("setMyCommands", {"scope": owner_scope(), "commands": json.dumps(
-        [{"command": "status", "description": f"Feed bot running, last check {stamp} [{int(now)}]"}])})
+def stamp(now, backup):
+    """Each copy leaves the time of its last check on the bot itself, as a /status command in the
+    owner's DM (the backup's under BACKUP_LANG, so the owner never sees it). The other copy reads it:
+    the backup to know whether to stay quiet, either copy to know what the other already posted."""
+    when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(now))
+    who = "Backup (GitHub) ran" if backup else "Feed bot running, last check"
+    api("setMyCommands", {"scope": owner_scope(), "language_code": BACKUP_LANG if backup else "",
+                          "commands": json.dumps([{"command": "status", "description": f"{who} {when} [{int(now)}]"}])})
 
 
-def last_beat():
-    """When the always-on bot last checked in (0 = never, or unreadable)."""
+def read_stamp(backup):
+    """When the always-on bot (or, with backup=True, the GitHub backup) last checked (0 = never/unknown)."""
     try:
-        cmds = api("getMyCommands", {"scope": owner_scope()})
+        cmds = api("getMyCommands", {"scope": owner_scope(), "language_code": BACKUP_LANG if backup else ""})
     except Exception as e:
-        print(f"heartbeat check failed ({e}); acting as the primary")
+        print(f"check-in read failed ({e})")
         return 0
     m = next((re.search(r"\[(\d+)\]", c["description"]) for c in cmds if c["command"] == "status"), None)
     return int(m.group(1)) if m else 0
@@ -408,11 +412,24 @@ def dbg(what, item=None, extra=""):
 def run_once():
     if not DRY and not (TOKEN and TARGET):
         raise SystemExit("Set TELEGRAM_BOT_TOKEN and TARGET_CHAT_ID")
+    global LAST_STAMP
     now = time.time()
-    beat = last_beat() if FALLBACK and OWNER and not DRY else 0
-    if now - beat < HEARTBEAT_STALE:
-        print("always-on bot is running: backup has nothing to do")
-        return False
+    state = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
+    other = 0  # when the other copy last checked, if it may have posted things this copy never saw
+    if OWNER and not DRY:
+        if FALLBACK:
+            other = read_stamp(backup=False)
+            if now - other < HEARTBEAT_STALE:
+                print("always-on bot is running: backup has nothing to do")
+                return False
+        elif now - state.get("at", 0) > HEARTBEAT_STALE:  # away long enough for the backup to step in
+            other = read_stamp(backup=True)
+    # If the other copy checked after this one last did, it already posted everything published up to
+    # that check: this run records those quietly and posts only what came out after.
+    cut = other if other > state.get("at", 0) else 0
+    if cut:
+        print(f"the other copy ran until {time.strftime('%H:%M UTC', time.gmtime(cut))}: "
+              "recording what it covered, posting only what's newer")
     feeds, topics, kinds = load_feeds(), load_topics(), load_kinds()
     blocked = [b.lower() for b in lines(BLOCK_FILE)] if BLOCK_FILE.exists() else []
     is_domain = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$").match
@@ -421,16 +438,10 @@ def run_once():
     priority = [k.lower() for k in lines(PRIORITY_FILE)] if PRIORITY_FILE.exists() else []
     events = keyword_re([w.strip().lower() for l in lines(EVENTS_FILE) for w in l.split(",") if w.strip()]
                         ) if EVENTS_FILE.exists() else None
-    state = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
     seen = {k: v for k, v in state.get("seen", {}).items() if v > now}
     seeded = set(state.get("feeds", []))
     stories = [s for s in state.get("stories", []) if "id" in s and now - s["ts"] < STORY_HOURS * 3600]
     fails = state.get("fails", {})
-    # The always-on bot ran after this backup last did, so it posted things this copy never saw:
-    # record what's out now without posting (no repeats in the group); posts start next run.
-    catch_up = beat > state.get("at", 0)
-    if catch_up:
-        print("backup taking over: recording current news without posting; posts start next run")
 
     results = fetch_all(feeds)
     broken, rows, new_feeds = [], [], set()  # rows: (feed, item) for every item fetched
@@ -444,7 +455,7 @@ def run_once():
                 broken.append(url)
             continue
         fails.pop(url, None)
-        if url not in seeded or catch_up:
+        if url not in seeded:
             new_feeds.add(url)
         for i in items:
             i["head"] = headline(i)
@@ -523,7 +534,8 @@ def run_once():
             continue  # 2. already handled, maybe through another feed
         for k in keys:  # remember it until it would be too old to post anyway (+1 day margin)
             seen[k] = int(max(now, i["ts"]) + MAX_AGE + 86400 if i["ts"] else now + 86400 * SEEN_DAYS_UNDATED)
-        silent = feed[2] in new_feeds  # 3. a feed's first working fetch is recorded, not posted
+        # 3. recorded, not posted: what the other copy already covered, or a feed's first working fetch
+        silent = (i["ts"] or 0) <= cut if cut else feed[2] in new_feeds
         hay = f"^{i['title']} {i['link']} {i['cats']}".lower()
         if (any(b in hay for b in blocked) or any(w in i["cats"].lower() for w in CAT_BLOCK)
                 or any(i["dom"] == d or i["dom"].endswith("." + d) for d in block_domains)):
@@ -554,6 +566,8 @@ def run_once():
             if okey in best["outlets"] or copy:
                 continue
             best["outlets"].append(okey)
+            if silent and cut:  # count the outlets the other copy had seen by the time it stopped
+                best["cov"] = best.get("cov", len(best["outlets"]) - 1) + 1
             order = list(topics)
             if not best["msgs"] and order.index(lane) < order.index(best["lane"]):
                 # A not-yet-posted story moves to the earlier topic (security first), led by this report:
@@ -582,11 +596,21 @@ def run_once():
             continue
         s = {"id": key(i["uid"]), "ts": now, "item_ts": i["ts"] or now, "lane": lane, "title": i["head"],
              "summary": i["summary"], "lead": [i["dom"], i["link"]], "outlets": [okey], "also": [], "msgs": [],
-             "priority": any(k in i["text"] for k in priority), "post": not silent, "need": need(i),
+             "priority": any(k in i["text"] for k in priority), "post": not silent or bool(cut), "need": need(i),
              "members": [[" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))]]}
+        if silent and cut:
+            s["cov"] = 1
         stories.append(s)
         vecs[id(s)] = [v]
         dbg(f"new {lane[:4]:4}" if postable(lane) else f"held {lane[:3]:3}", i, f"(needs {s['need']})")
+
+    # A story the other copy covered counts as posted only if it had enough outlets by then to post;
+    # one still waiting for more outlets stays open, so this copy posts it once they arrive.
+    for st in stories:
+        if "cov" in st:
+            if st["cov"] >= st.get("need", 99):
+                st["post"] = False
+            del st["cov"]
 
     # Step 7: post every story that matters now (see the top of this file), oldest first.
     by_id = {s["id"]: s for s in stories}
@@ -613,6 +637,12 @@ def run_once():
         send(OWNER, f"{len(broken)} feed(s) have been failing for a while (wrong address or blocked):\n"
                     + html.escape("\n".join(broken[:30])))
 
+    if OWNER and not DRY and (FALLBACK or now - LAST_STAMP >= HEARTBEAT_EVERY):
+        try:
+            stamp(now, backup=FALLBACK)
+            LAST_STAMP = now
+        except Exception as e:
+            print(f"check-in failed ({e})")
     SEEN_FILE.write_text(json.dumps({"at": now, "seen": seen, "feeds": sorted(seeded), "stories": stories[-400:],
                                      "fails": fails}))
     print(f"feeds={len(results)} failed={sum(1 for r in results if r[2])} items={len(rows)} "
@@ -621,18 +651,21 @@ def run_once():
 
 
 def main():
+    if os.environ.get("CHECK_ONLY"):  # GitHub backup's first step: is the always-on bot alive?
+        alive = bool(OWNER) and time.time() - read_stamp(backup=False) < HEARTBEAT_STALE
+        print("always-on bot is running: backup stops here" if alive else "always-on bot is quiet: backup runs")
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                f.write(f"alive={int(alive)}\n")
+        return
     if not LOOP:
         if run_once() and os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a") as f:
                 f.write("ran=1\n")  # tells the workflow to save the bot's memory
         return
-    last_beat = 0
-    while True:  # always-on mode: one bad cycle never stops the bot
+    while True:  # always-on mode: one bad cycle never stops the bot (and a crashing one stops checking in)
         try:
             run_once()
-            if OWNER and not DRY and time.time() - last_beat >= HEARTBEAT_EVERY:
-                heartbeat(time.time())
-                last_beat = time.time()
         except Exception as e:
             print(f"cycle error: {e}")
         time.sleep(LOOP)

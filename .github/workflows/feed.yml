@@ -1,8 +1,8 @@
 name: feed
-# Backup for the always-on bot on the cloud VM. Every 15 minutes it checks whether the VM bot
-# checked in during the last 15 minutes. If it did, the run stops within seconds. If the VM has
-# gone quiet, this run takes over: the first run records current news without posting (so nothing
-# the VM already posted repeats), and later runs post.
+# Backup for the always-on bot on the cloud VM, started every 5 minutes by cron-job.org (GitHub's own
+# timer below rarely fires for this repo; it is kept in case it starts working). First step: has the
+# VM bot checked in during the last 15 minutes? If so the run ends there, in seconds. If not, this
+# run posts, skipping what the VM already covered, and the VM does the same for it when it returns.
 on:
   schedule:
     - cron: "2-59/5 * * * *"
@@ -13,29 +13,33 @@ concurrency: feed
 jobs:
   run:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      # The bot's memory (what it has seen and posted) lives in GitHub's cache between runs,
-      # so the repo doesn't get a commit every 10 minutes. If it's ever lost, the next run
-      # quietly re-learns the feeds and posts nothing old.
-      - uses: actions/cache/restore@v4
+      - id: vm
+        run: python3 post_feeds.py
+        env:
+          CHECK_ONLY: "1"
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          OWNER_CHAT_ID: ${{ secrets.OWNER_CHAT_ID }}
+      # The bot's memory (what it has seen and posted) lives in GitHub's cache between runs.
+      # If it's ever lost, the bot still knows from the VM's check-in what was already covered.
+      - if: steps.vm.outputs.alive != '1'
+        uses: actions/cache/restore@v4
         with:
           path: seen.json
           key: state-${{ github.run_id }}
           restore-keys: state-
       - id: bot
-        run: python post_feeds.py
+        if: steps.vm.outputs.alive != '1'
+        run: python3 post_feeds.py
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TARGET_CHAT_ID: ${{ secrets.TARGET_CHAT_ID }}
           OWNER_CHAT_ID: ${{ secrets.OWNER_CHAT_ID }}
-          DEBUG: "1"
           FALLBACK: "1"
-      - uses: actions/cache/save@v4
-        if: always() && steps.bot.outputs.ran == '1'
+      - if: always() && steps.bot.outputs.ran == '1'
+        uses: actions/cache/save@v4
         with:
           path: seen.json
           key: state-${{ github.run_id }}
