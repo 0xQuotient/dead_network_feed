@@ -66,9 +66,15 @@ SLOW_HOSTS = {"news.google.com": 120}  # fetched one at a time, and at most ever
 FAIL_AFTER = int(os.environ.get("FAIL_AFTER_SECONDS", "1800"))  # report a feed after failing this long
 UA = "Mozilla/5.0 (compatible; DeadNetworkFeed/1.0)"
 
-TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-TARGET = os.environ.get("TARGET_CHAT_ID", "")
-OWNER = os.environ.get("OWNER_CHAT_ID", "")
+TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+TARGET = os.environ.get("TARGET_CHAT_ID", "").strip()
+OWNER = os.environ.get("OWNER_CHAT_ID", "").strip()
+MAX_BYTES, MAX_SECONDS = 5_000_000, 60  # per response: a broken or hostile site can't exhaust memory or hang
+
+
+def safe(e):
+    """An error message fit for public logs: the bot token never appears in it."""
+    return str(e).replace(TOKEN, "<token>") if TOKEN else str(e)
 DRY = os.environ.get("DRY_RUN") == "1"
 LOOP = int(os.environ.get("LOOP_SECONDS", "0") or 0)
 if LOOP:
@@ -141,7 +147,7 @@ def parse(xml_bytes):
                     "cats": " ".join(c.get("term", "") for c in en.findall(ATOM + "category")),
                     "ts": parse_time(en.findtext(ATOM + "published") or en.findtext(ATOM + "updated")),
                     "site": ""})
-    return [i for i in out if i["uid"] and i["link"]]
+    return [i for i in out if i["uid"] and i["link"].lower().startswith(("https://", "http://"))]
 
 
 def http(req, timeout=30):
@@ -149,9 +155,14 @@ def http(req, timeout=30):
     warnings at exit). An HTTP error keeps its body readable as e.body."""
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.read(), r.headers
+            body, start = b"", time.time()
+            while chunk := r.read(65536):
+                body += chunk
+                if len(body) > MAX_BYTES or time.time() - start > MAX_SECONDS:
+                    raise ValueError(f"response over {MAX_BYTES // 1_000_000} MB or {MAX_SECONDS} s; skipped")
+            return body, r.headers
     except urllib.error.HTTPError as e:
-        e.body = e.read()
+        e.body = e.read(MAX_BYTES)
         e.close()
         raise
 
@@ -311,15 +322,19 @@ def message(st, kinds):
     dom, link = st["lead"]
     wide = len(st["outlets"]) >= WIDE_AT.get(st["lane"], WIDE_DEFAULT)
     lines = [f"🔥 <b>Covered by {len(st['outlets'])} outlets</b>"] if wide else []
-    lines.append(f"{LANE_ICON.get(st['lane'], '📌')} <b>{html.escape(st['title'])}</b>")
+    lines.append(f"{LANE_ICON.get(st['lane'], '📌')} <b>{html.escape(st['title'][:300])}</b>")
     if st.get("summary"):
         lines.append(html.escape(st["summary"]))
     lines += [f"🌐 {html.escape(dom)}", f"🏷 {html.escape(source_kind(dom, kinds))}",
               f'🔗 <a href="{html.escape(link)}">Read article</a>']
-    if st["also"]:
-        rows = [f'<a href="{html.escape(l)}">{html.escape(d)}</a>: {html.escape(h[:100])}' for d, l, h in st["also"]]
-        lines.append(f"<blockquote expandable>Also reported by {len(st['outlets']) - 1}:\n" + "\n".join(rows) + "</blockquote>")
-    return "\n".join(lines)
+    text = "\n".join(lines)
+    rows = [f'<a href="{html.escape(l)}">{html.escape(d)}</a>: {html.escape(h[:100])}' for d, l, h in st["also"]
+            if len(l) < 500]
+    while rows and len(text) + sum(len(r) + 1 for r in rows) > 3900:  # Telegram's limit is 4096
+        rows.pop()
+    if rows:
+        text += f"\n<blockquote expandable>Also reported by {len(st['outlets']) - 1}:\n" + "\n".join(rows) + "</blockquote>"
+    return text
 
 
 def train(pos, neg):
@@ -364,7 +379,7 @@ def read_stamp(backup):
     try:
         cmds = api("getMyCommands", {"scope": owner_scope(), "language_code": BACKUP_LANG if backup else ""})
     except Exception as e:
-        print(f"check-in read failed ({e})")
+        print(f"check-in read failed ({safe(e)})")
         return 0
     m = next((re.search(r"\[(\d+)\]", c["description"]) for c in cmds if c["command"] == "status"), None)
     return int(m.group(1)) if m else 0
@@ -436,7 +451,12 @@ def run_once():
         raise SystemExit("Set TELEGRAM_BOT_TOKEN and TARGET_CHAT_ID")
     global LAST_STAMP
     now = time.time()
-    state = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
+    try:
+        state = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
+    except ValueError:  # damaged (e.g. power lost mid-save in an old version): keep it aside, start fresh
+        SEEN_FILE.replace(SEEN_FILE.with_suffix(".damaged"))
+        print("memory file was damaged; set aside, starting fresh (first check records without posting)")
+        state = {}
     other = 0  # when the other copy last checked, if it may have posted things this copy never saw
     if OWNER and not DRY:
         if FALLBACK:
@@ -493,19 +513,28 @@ def run_once():
             i["summary"] = summarize(i["desc"], i["head"])
             rows.append((feed, i))
 
+    def incident(head):  # the headline says something just happened (events.txt)
+        return bool(events and events.search(head.lower()))
+
     # Word rarity (last 7 days of everything fetched) and one relevance model per topic (last 30 days).
     week = [i for _, i in rows if i["ts"] is None or now - i["ts"] < 7 * 86400]
     df = Counter(w for i in week for w in i["xt"])
     # Names, for story matching: whole headline words that are rare this week, never seen in lowercase
     # in any headline or summary ("emails" is, "DoorDash" isn't), and not incident or topic words.
     head_df = Counter(w for i in week for w in i["hw"])
-    lower = {t for i in week for text in (i["head"], clean(i["desc"]))
+    incident_df = Counter(w for i in week if incident(i["head"]) for w in i["hw"])
+    def prose(text):  # without links and domains, where names appear in lowercase (doordash.com)
+        return " ".join(x for x in text.split() if "/" not in x and "." not in x.strip(".,;:!?\"'()"))
+    lower = {t for i in week for text in (i["head"], prose(clean(i["desc"])))
              for w in re.findall(r"[A-Za-z][A-Za-z0-9]*", text)[1:] if w[0].islower() for t in tokens(w)}
     vocab = [r for r in [events] + [kw for _, kw in topics.values()] if r]
 
     def names(i):
+        # Rare, or in the news mostly for an incident: 80%+ of its headlines are incidents (DoorDash, Roche
+        # on their breach days), unlike everyday names (Microsoft, Google: under 30%).
         return {w for w in i["hw"] if len(w) > 2 and not w.isdigit() and w not in lower and w not in PLACES
-                and head_df[w] <= NAME_DF and not any(r.search(w) for r in vocab)}
+                and (head_df[w] <= NAME_DF or incident_df[w] >= 0.8 * head_df[w])
+                and not any(r.search(w) for r in vocab)}
     weight = {}
 
     def w2(w):  # squared rarity weight; rare words (names, CVE numbers) count far more than common ones
@@ -550,9 +579,6 @@ def run_once():
 
     def postable(lane):  # a topic with no thread only posts if crossposted
         return bool(topics[lane][0] or lane in CROSSPOST)
-
-    def incident(head):  # the headline says something just happened (events.txt)
-        return bool(events and events.search(head.lower()))
 
     def need(i):  # how many outlets must report a story before it posts
         if not incident(i["head"]):
@@ -687,9 +713,11 @@ def run_once():
             stamp(now, backup=FALLBACK)
             LAST_STAMP = now
         except Exception as e:
-            print(f"check-in failed ({e})")
-    SEEN_FILE.write_text(json.dumps({"at": now, "seen": seen, "feeds": sorted(seeded), "stories": stories[-400:],
+            print(f"check-in failed ({safe(e)})")
+    tmp = SEEN_FILE.with_suffix(".tmp")  # write then rename: a crash mid-save never leaves a half file
+    tmp.write_text(json.dumps({"at": now, "seen": seen, "feeds": sorted(seeded), "stories": stories[-400:],
                                      "fails": fails}))
+    tmp.replace(SEEN_FILE)
     print(f"feeds={len(results)} failed={sum(1 for r in results if r[2])} items={len(rows)} "
           f"passed={len(fresh)} silent_feeds={len(new_feeds)} posted={posted} edited={sum(1 for c in changed if by_id.get(c, {}).get("msgs"))}")
     return True
@@ -712,7 +740,7 @@ def main():
         try:
             run_once()
         except Exception as e:
-            print(f"cycle error: {e}")
+            print(f"cycle error: {safe(e)}")
         time.sleep(LOOP)
 
 

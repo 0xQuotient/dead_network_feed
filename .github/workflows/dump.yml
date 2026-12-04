@@ -8,17 +8,5 @@ jobs:
   run:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: test ! -f .git/config || ! grep -q extraheader .git/config && echo "no token stored in .git/config"
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: pin-test.json
-          key: pintest-${{ github.run_id }}
-          restore-keys: pintest-
-      - run: echo "{\"run\":\"${{ github.run_id }}\"}" > pin-test.json && cat pin-test.json
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: pin-test.json
-          key: pintest-${{ github.run_id }}
+      - uses: actions/checkout@v4
+      - run: python3 dump_feeds.py
