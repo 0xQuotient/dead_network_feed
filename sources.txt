@@ -1,5 +1,7 @@
 # domain suffix | type shown in the "Source:" line (Google News items use the publisher's domain too).
-# Anything not listed shows as "News Outlet". This describes the KIND of source. It does not rate it.
+# Anything not listed shows as "News Outlet". This describes the KIND of source. It does not rate it,
+# but listing matters: an incident headline from a listed source (not Company/Research/Database)
+# posts right away; from an unlisted one it waits for a second outlet (see events.txt).
 # Types: Government, Wire, Trade Press, Company, Independent, Research, Database, News Outlet
 
 # Government: primary/official records
@@ -10,6 +12,46 @@ europa.eu | Government
 # Wire: news agencies that sell reporting to other outlets
 reuters.com | Wire
 apnews.com | Wire
+aa.com.tr | Wire
+afp.com | Wire
+
+# News Outlet: established general outlets (listed so their incident reports post right away)
+bbc.co.uk | News Outlet
+bbc.com | News Outlet
+theguardian.com | News Outlet
+nytimes.com | News Outlet
+wsj.com | News Outlet
+bloomberg.com | News Outlet
+ft.com | News Outlet
+washingtonpost.com | News Outlet
+cnbc.com | News Outlet
+cnn.com | News Outlet
+nbcnews.com | News Outlet
+cbsnews.com | News Outlet
+abcnews.go.com | News Outlet
+npr.org | News Outlet
+axios.com | News Outlet
+politico.com | News Outlet
+cbc.ca | News Outlet
+theverge.com | News Outlet
+wired.com | News Outlet
+arstechnica.com | News Outlet
+techcrunch.com | News Outlet
+engadget.com | News Outlet
+zdnet.com | News Outlet
+404media.co | News Outlet
+fortune.com | News Outlet
+euronews.com | News Outlet
+dw.com | News Outlet
+france24.com | News Outlet
+scmp.com | News Outlet
+straitstimes.com | News Outlet
+japantimes.co.jp | News Outlet
+asia.nikkei.com | News Outlet
+abc.net.au | News Outlet
+theglobeandmail.com | News Outlet
+timesofisrael.com | News Outlet
+kyivindependent.com | News Outlet
 
 # Trade Press: publications serving one industry (security, crypto)
 bleepingcomputer.com | Trade Press
@@ -40,6 +82,9 @@ cybersecurity-insiders.com | Trade Press
 securitymagazine.com | Trade Press
 thecyberexpress.com | Trade Press
 secnews.gr | Trade Press
+esecurityplanet.com | Trade Press
+teiss.co.uk | Trade Press
+securityboulevard.com | Trade Press
 
 # Independent: individual or small independent reporters
 krebsonsecurity.com | Independent

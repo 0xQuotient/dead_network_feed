@@ -1,0 +1,31 @@
+# Headline words that mean something just happened (an incident, not analysis or advice).
+# A story posts the moment one of these appears in a headline from a source listed in sources.txt
+# (not Company, Research or Database). From any other source it waits for CONFIRM_EVENT outlets.
+# A story with none of these posts only once CONFIRM_OTHER outlets report it (big news gets there fast).
+# Whole words; * at the end matches any ending (breach* = breach, breached, breaches).
+
+# attacks and intrusions
+hacked, hack, hacks, hackers, hit, hits, targets, targeting, breach*, cyberattack*, cyber attack*, cyber-attack*, intrusion*
+compromised, ransomware attack*, ransomware gang*, ransomware group*, hit by ransomware, extortion*
+under attack, ddos attack*, wiper*, supply chain attack*, supply-chain attack*
+phishing campaign*, malware campaign*, spyware
+
+# data taken or exposed
+stolen, stole, steal, steals, theft, leak, leaked, leaks, exposed, exposes, exposing, data dump*
+
+# money taken
+drained, heist*, exploit, exploited, exploiting, exploits, rug pull*
+
+# vulnerabilities being used now
+zero-day*, 0-day*, actively exploited, in the wild, flaw*, vulnerab*, rce, remote code execution, bypass*
+public exploit*, proof-of-concept, emergency patch*, emergency update*, emergency directive*
+
+# disruption
+outage*, disrupt*, offline, shut down, shuts down, knocked out
+
+# enforcement
+arrest*, charged, indicted, extradited, seized, seizes, seizure*, takedown*, taken down, dismantle*
+sanction*, banned, bans, ban on
+
+# market shocks (crypto lane, once its topic is set up)
+crash*, plunge*, tumble*, sell-off, liquidation*, depeg*, collapse*

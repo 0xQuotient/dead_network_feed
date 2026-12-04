@@ -8,14 +8,19 @@ The filter, in the order run_once() applies it:
   4. noise   blocklist.txt: opinion, sponsored, deals, reviews, podcasts, roundups, blocked outlets
   5. lane    the first topic in topics.txt that accepts it. A topic accepts items from its own "all"
              feeds, or items whose wording matches what those feeds publish (a small Naive Bayes
-             model retrained every run), with the topic's keywords as backup
+             model retrained every run), with the topic's keywords as backup. A keyword in the
+             headline of a general news feed is enough unless the wording leans clearly elsewhere
   6. story   only the first report of a story posts. Later reports from other outlets are added
-             to that post (edited in, so no new notification) under a tap-to-open "Also reported by"
-  7. pace    new posts wait in a queue and go out oldest first, at most MAX_POSTS per check
+             to that post (edited in, so no new notification) under a tap-to-open "Also reported by".
+             A story not yet posted moves to an earlier topic when that topic's outlets report it
+  7. matters a story posts the moment it qualifies, oldest first (no queue, no cap):
+             - an incident headline (events.txt) from an established source: right away
+             - an incident headline from an unlisted source: once CONFIRM_EVENT outlets have it
+             - anything else (analysis, research, business news): once CONFIRM_OTHER outlets have it
 
 Env: TELEGRAM_BOT_TOKEN, TARGET_CHAT_ID (the group), OWNER_CHAT_ID (optional: broken-feed reports),
      LOOP_SECONDS (>0 = run forever, checking every N seconds), CROSSPOST_TOPICS (default "security"),
-     MAX_AGE_HOURS (default 12), MAX_POSTS (posts per check, default 15; use 2 when always-on),
+     MAX_AGE_HOURS (default 12),
      DRY_RUN=1 (print instead of posting), DEBUG=1 (explain each decision),
      FALLBACK=1 (backup copy: does nothing while the always-on bot checks in; after 15 quiet minutes
                  it takes over, and its first run records the feeds without posting).
@@ -37,15 +42,12 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
-MAX_POSTS_PER_RUN = int(os.environ.get("MAX_POSTS", "15"))
 MAX_AGE = float(os.environ.get("MAX_AGE_HOURS", "12")) * 3600
 STORY_HOURS = 24
 WIDE_AT = {"security": 5}            # outlets before a post gets the 🔥 line (other topics: 8)
 WIDE_DEFAULT = 8
 MAX_ALSO = 6                         # other outlets listed under a post
 SAME_TITLE, SAME_TEXT = 0.40, 0.33   # similarity (rare words weigh more) that means "same story"
-<<<<<<< Updated upstream
-=======
 NAME_DF = int(os.environ.get("NAME_DF", "8"))  # a word in at most this many articles a week is a name
 # Places are capitalized like names but shared by unrelated incidents ("Canada sanctions" vs "Canada breach").
 PLACES = set("""america american usa uk britain british england english europe european eu canada canadian
@@ -57,7 +59,6 @@ scottish belgium nigeria ghana kenya egypt saudi arabia uae dubai qatar pakistan
 philippine thailand malaysia hong kong zealand california texas washington york london paris berlin tokyo
 beijing moscow kyiv brussels""".split())
 TITLE_MIN = float(os.environ.get("TITLE_MIN", "-1.0"))
->>>>>>> Stashed changes
 LANE_STRONG, LANE_WEAK = 3.0, 1.0    # model score: strong passes alone, weak also needs a keyword
 MIN_TRAIN = 50                       # items a topic's "all" feeds must supply before its model is used
 SEEN_DAYS_UNDATED = 30          # undated items are remembered this many days
@@ -70,9 +71,13 @@ TARGET = os.environ.get("TARGET_CHAT_ID", "")
 OWNER = os.environ.get("OWNER_CHAT_ID", "")
 DRY = os.environ.get("DRY_RUN") == "1"
 LOOP = int(os.environ.get("LOOP_SECONDS", "0") or 0)
+if LOOP:
+    LOOP = max(LOOP, 30)  # never faster: at 30 s the bot sends ~20 GiB a month, a tenth of the free 200 GiB
 DEBUG = os.environ.get("DEBUG") == "1"  # print why each new item was or wasn't posted
 FALLBACK = os.environ.get("FALLBACK") == "1"  # GitHub backup: only runs when the always-on bot is quiet
-HEARTBEAT_EVERY, HEARTBEAT_STALE = 300, 900   # always-on bot checks in every 5 min; quiet 15 min = down
+HEARTBEAT_EVERY, HEARTBEAT_STALE = 60, 900   # always-on bot checks in every minute; quiet 15 min = down
+BACKUP_LANG = "eo"  # the backup's own check-in lives in a separate command list (unused language: Esperanto)
+LAST_STAMP = 0
 CROSSPOST = {t.strip() for t in os.environ.get("CROSSPOST_TOPICS", "security").split(",") if t.strip()}
 
 FEEDS_FILE = Path(os.environ.get("FEEDS_FILE", "feeds.txt"))
@@ -81,6 +86,9 @@ SOURCES_FILE = Path(os.environ.get("SOURCES_FILE", "sources.txt"))
 TOPICS_FILE = Path(os.environ.get("TOPICS_FILE", "topics.txt"))
 PRIORITY_FILE = Path(os.environ.get("PRIORITY_FILE", "priority.txt"))
 BLOCK_FILE = Path(os.environ.get("BLOCK_FILE", "blocklist.txt"))
+EVENTS_FILE = Path(os.environ.get("EVENTS_FILE", "events.txt"))
+CONFIRM_EVENT = int(os.environ.get("CONFIRM_EVENT", "2"))  # outlets needed: incident, unlisted source
+CONFIRM_OTHER = int(os.environ.get("CONFIRM_OTHER", "3"))  # outlets needed: not an incident
 
 ATOM = "{http://www.w3.org/2005/Atom}"
 DC = "{http://purl.org/dc/elements/1.1/}"
@@ -341,20 +349,22 @@ def owner_scope():
     return json.dumps({"type": "chat", "chat_id": int(OWNER)})
 
 
-def heartbeat(now):
-    """The always-on bot leaves its last check time on itself, as a /status command only the owner
-    sees in their DM with the bot. The GitHub backup reads it to know whether to stay quiet."""
-    stamp = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(now))
-    api("setMyCommands", {"scope": owner_scope(), "commands": json.dumps(
-        [{"command": "status", "description": f"Feed bot running, last check {stamp} [{int(now)}]"}])})
+def stamp(now, backup):
+    """Each copy leaves the time of its last check on the bot itself, as a /status command in the
+    owner's DM (the backup's under BACKUP_LANG, so the owner never sees it). The other copy reads it:
+    the backup to know whether to stay quiet, either copy to know what the other already posted."""
+    when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(now))
+    who = "Backup (GitHub) ran" if backup else "Feed bot running, last check"
+    api("setMyCommands", {"scope": owner_scope(), "language_code": BACKUP_LANG if backup else "",
+                          "commands": json.dumps([{"command": "status", "description": f"{who} {when} [{int(now)}]"}])})
 
 
-def last_beat():
-    """When the always-on bot last checked in (0 = never, or unreadable)."""
+def read_stamp(backup):
+    """When the always-on bot (or, with backup=True, the GitHub backup) last checked (0 = never/unknown)."""
     try:
-        cmds = api("getMyCommands", {"scope": owner_scope()})
+        cmds = api("getMyCommands", {"scope": owner_scope(), "language_code": BACKUP_LANG if backup else ""})
     except Exception as e:
-        print(f"heartbeat check failed ({e}); acting as the primary")
+        print(f"check-in read failed ({e})")
         return 0
     m = next((re.search(r"\[(\d+)\]", c["description"]) for c in cmds if c["command"] == "status"), None)
     return int(m.group(1)) if m else 0
@@ -424,29 +434,36 @@ def dbg(what, item=None, extra=""):
 def run_once():
     if not DRY and not (TOKEN and TARGET):
         raise SystemExit("Set TELEGRAM_BOT_TOKEN and TARGET_CHAT_ID")
+    global LAST_STAMP
     now = time.time()
-    beat = last_beat() if FALLBACK and OWNER and not DRY else 0
-    if now - beat < HEARTBEAT_STALE:
-        print("always-on bot is running: backup has nothing to do")
-        return False
+    state = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
+    other = 0  # when the other copy last checked, if it may have posted things this copy never saw
+    if OWNER and not DRY:
+        if FALLBACK:
+            other = read_stamp(backup=False)
+            if now - other < HEARTBEAT_STALE:
+                print("always-on bot is running: backup has nothing to do")
+                return False
+        elif now - state.get("at", 0) > HEARTBEAT_STALE:  # away long enough for the backup to step in
+            other = read_stamp(backup=True)
+    # If the other copy checked after this one last did, it already posted everything published up to
+    # that check: this run records those quietly and posts only what came out after.
+    cut = other if other > state.get("at", 0) else 0
+    if cut:
+        print(f"the other copy ran until {time.strftime('%H:%M UTC', time.gmtime(cut))}: "
+              "recording what it covered, posting only what's newer")
     feeds, topics, kinds = load_feeds(), load_topics(), load_kinds()
     blocked = [b.lower() for b in lines(BLOCK_FILE)] if BLOCK_FILE.exists() else []
     is_domain = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$").match
     block_domains = [b for b in blocked if is_domain(b)]
     blocked = [b for b in blocked if not is_domain(b)]
     priority = [k.lower() for k in lines(PRIORITY_FILE)] if PRIORITY_FILE.exists() else []
-    state = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
+    events = keyword_re([w.strip().lower() for l in lines(EVENTS_FILE) for w in l.split(",") if w.strip()]
+                        ) if EVENTS_FILE.exists() else None
     seen = {k: v for k, v in state.get("seen", {}).items() if v > now}
     seeded = set(state.get("feeds", []))
     stories = [s for s in state.get("stories", []) if "id" in s and now - s["ts"] < STORY_HOURS * 3600]
     fails = state.get("fails", {})
-    queue = state.get("queue", [])  # ids of stories waiting to be posted, oldest first
-    # The always-on bot ran after this backup last did, so it posted things this copy never saw:
-    # record what's out now without posting (no repeats in the group); posts start next run.
-    catch_up = beat > state.get("at", 0)
-    if catch_up:
-        print("backup taking over: recording current news without posting; posts start next run")
-        queue = []
 
     results = fetch_all(feeds)
     broken, rows, new_feeds = [], [], set()  # rows: (feed, item) for every item fetched
@@ -460,7 +477,7 @@ def run_once():
                 broken.append(url)
             continue
         fails.pop(url, None)
-        if url not in seeded or catch_up:
+        if url not in seeded:
             new_feeds.add(url)
         for i in items:
             i["head"] = headline(i)
@@ -510,7 +527,10 @@ def run_once():
             hit = bool(kw and kw.search(i["text"]))
             if name in models:
                 s = models[name](i["words"])
-                if s >= LANE_STRONG or (s >= LANE_WEAK and hit):
+                # A keyword in the headline of a general news feed counts unless the wording leans clearly
+                # elsewhere; general outlets rarely write like the trade press the model learned from.
+                in_head = hit and feed[1] != "all" and kw.search(i["head"].lower())
+                if s >= LANE_STRONG or (s >= LANE_WEAK and hit) or (in_head and s >= TITLE_MIN):
                     return name
             elif hit and feed[0] in (name, "auto"):
                 return name
@@ -528,8 +548,6 @@ def run_once():
     def key(s):
         return hashlib.sha1(s.encode()).hexdigest()[:12]
 
-<<<<<<< Updated upstream
-=======
     def postable(lane):  # a topic with no thread only posts if crossposted
         return bool(topics[lane][0] or lane in CROSSPOST)
 
@@ -542,7 +560,6 @@ def run_once():
         listed = next((k for suffix, k in kinds if i["dom"].endswith(suffix)), None)
         return 1 if listed and listed not in ("Company", "Research", "Database") else CONFIRM_EVENT
 
->>>>>>> Stashed changes
     # Steps 1-5: fresh, new, seeded, noise, lane.
     fresh = []
     for feed, i in rows:
@@ -553,7 +570,8 @@ def run_once():
             continue  # 2. already handled, maybe through another feed
         for k in keys:  # remember it until it would be too old to post anyway (+1 day margin)
             seen[k] = int(max(now, i["ts"]) + MAX_AGE + 86400 if i["ts"] else now + 86400 * SEEN_DAYS_UNDATED)
-        silent = feed[2] in new_feeds  # 3. a feed's first working fetch is recorded, not posted
+        # 3. recorded, not posted: what the other copy already covered, or a feed's first working fetch
+        silent = (i["ts"] or 0) <= cut if cut else feed[2] in new_feeds
         hay = f"^{i['title']} {i['link']} {i['cats']}".lower()
         if (any(b in hay for b in blocked) or any(w in i["cats"].lower() for w in CAT_BLOCK)
                 or any(i["dom"] == d or i["dom"].endswith("." + d) for d in block_domains)):
@@ -593,6 +611,24 @@ def run_once():
             if okey in best["outlets"] or copy:
                 continue
             best["outlets"].append(okey)
+            if silent and cut:  # count the outlets the other copy had seen by the time it stopped
+                best["cov"] = best.get("cov", len(best["outlets"]) - 1) + 1
+            order = list(topics)
+            if not best["msgs"] and order.index(lane) < order.index(best["lane"]):
+                # A not-yet-posted story moves to the earlier topic (security first), led by this report:
+                # otherwise a story that broke on crypto sites would hide security outlets' coverage.
+                best["also"].insert(0, [best["lead"][0], best["lead"][1], best["title"]])
+                del best["also"][MAX_ALSO:]
+                best.update(lane=lane, title=i["head"], lead=[i["dom"], i["link"]],
+                            summary=i["summary"] or best["summary"])
+                best["priority"] = best["priority"] or any(k in i["text"] for k in priority)
+                dbg(f"moved to {lane[:4]}", i)
+                best["need"] = min(best.get("need", 99), need(i))
+                if len(best["members"]) < 4:
+                    best["members"].append([" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))])
+                    vecs[id(best)].append(v)
+                continue
+            best["need"] = min(best.get("need", 99), need(i))  # an incident report can make it post now
             if len(best["members"]) < 4:  # a story is matched against its first few reports only
                 best["members"].append([" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))])
                 vecs[id(best)].append(v)
@@ -603,28 +639,31 @@ def run_once():
                 best["also"].append([i["dom"], i["link"], i["head"]])
             changed.add(best["id"])
             continue
-        postable = topics[lane][0] or lane in CROSSPOST  # a topic with no thread only posts if crossposted
         s = {"id": key(i["uid"]), "ts": now, "item_ts": i["ts"] or now, "lane": lane, "title": i["head"],
              "summary": i["summary"], "lead": [i["dom"], i["link"]], "outlets": [okey], "also": [], "msgs": [],
-<<<<<<< Updated upstream
-             "priority": any(k in i["text"] for k in priority),
-=======
              "priority": any(k in i["text"] for k in priority), "post": not silent or bool(cut), "need": need(i), "names": sorted(names(i)),
->>>>>>> Stashed changes
              "members": [[" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))]]}
+        if silent and cut:
+            s["cov"] = 1
         stories.append(s)
         vecs[id(s)] = [v]
-        dbg(f"new {lane[:4]:4}" if postable else f"held {lane[:3]:3}", i)
-        if not silent and postable:
-            queue.append(s["id"])
+        dbg(f"new {lane[:4]:4}" if postable(lane) else f"held {lane[:3]:3}", i, f"(needs {s['need']})")
 
-    # Step 7: post from the queue, oldest first, a few per check; anything too old by now is dropped.
+    # A story the other copy covered counts as posted only if it had enough outlets by then to post;
+    # one still waiting for more outlets stays open, so this copy posts it once they arrive.
+    for st in stories:
+        if "cov" in st:
+            if st["cov"] >= st.get("need", 99):
+                st["post"] = False
+            del st["cov"]
+
+    # Step 7: post every story that matters now (see the top of this file), oldest first.
     by_id = {s["id"]: s for s in stories}
-    queue = [q for q in dict.fromkeys(queue) if q in by_id and now - by_id[q]["item_ts"] < MAX_AGE]
-    queue.sort(key=lambda q: by_id[q]["item_ts"])
+    due = [s for s in stories if s.get("post") and postable(s["lane"]) and now - s["item_ts"] < MAX_AGE
+           and len(s["outlets"]) >= s.get("need", 99)]
     posted = 0
-    while queue and posted < MAX_POSTS_PER_RUN:
-        st = by_id[queue.pop(0)]
+    for st in sorted(due, key=lambda s: s["item_ts"]):
+        st["post"] = False  # one attempt per story
         text, thread = message(st, kinds), topics[st["lane"]][0]
         for where in ([thread] if thread else []) + ([""] if not thread or st["lane"] in CROSSPOST or st["priority"] else []):
             m = send(TARGET, text, where)  # its topic, plus General for security and priority stories
@@ -643,26 +682,35 @@ def run_once():
         send(OWNER, f"{len(broken)} feed(s) have been failing for a while (wrong address or blocked):\n"
                     + html.escape("\n".join(broken[:30])))
 
+    if OWNER and not DRY and (FALLBACK or now - LAST_STAMP >= HEARTBEAT_EVERY):
+        try:
+            stamp(now, backup=FALLBACK)
+            LAST_STAMP = now
+        except Exception as e:
+            print(f"check-in failed ({e})")
     SEEN_FILE.write_text(json.dumps({"at": now, "seen": seen, "feeds": sorted(seeded), "stories": stories[-400:],
-                                     "fails": fails, "queue": queue}))
+                                     "fails": fails}))
     print(f"feeds={len(results)} failed={sum(1 for r in results if r[2])} items={len(rows)} "
-          f"passed={len(fresh)} silent_feeds={len(new_feeds)} posted={posted} waiting={len(queue)} edited={sum(1 for c in changed if by_id.get(c, {}).get("msgs"))}")
+          f"passed={len(fresh)} silent_feeds={len(new_feeds)} posted={posted} edited={sum(1 for c in changed if by_id.get(c, {}).get("msgs"))}")
     return True
 
 
 def main():
+    if os.environ.get("CHECK_ONLY"):  # GitHub backup's first step: is the always-on bot alive?
+        alive = bool(OWNER) and time.time() - read_stamp(backup=False) < HEARTBEAT_STALE
+        print("always-on bot is running: backup stops here" if alive else "always-on bot is quiet: backup runs")
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                f.write(f"alive={int(alive)}\n")
+        return
     if not LOOP:
         if run_once() and os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a") as f:
                 f.write("ran=1\n")  # tells the workflow to save the bot's memory
         return
-    last_beat = 0
-    while True:  # always-on mode: one bad cycle never stops the bot
+    while True:  # always-on mode: one bad cycle never stops the bot (and a crashing one stops checking in)
         try:
             run_once()
-            if OWNER and not DRY and time.time() - last_beat >= HEARTBEAT_EVERY:
-                heartbeat(time.time())
-                last_beat = time.time()
         except Exception as e:
             print(f"cycle error: {e}")
         time.sleep(LOOP)

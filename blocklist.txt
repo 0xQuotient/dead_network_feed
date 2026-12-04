@@ -16,8 +16,6 @@ opinion:
 op-ed:
 editorial:
 viewpoint:
-<<<<<<< Updated upstream
-=======
 in other news
 wake-up call
 wake up call
@@ -36,7 +34,6 @@ child exploitation
 # same words, different meaning (finance)
 zero-day options
 0dte
->>>>>>> Stashed changes
 
 # sponsored, promotions, shopping
 /sponsored
