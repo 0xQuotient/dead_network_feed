@@ -17,6 +17,8 @@ The filter, in the order run_once() applies it:
              - an incident headline (events.txt) from an established source: right away
              - an incident headline from an unlisted source: once CONFIRM_EVENT outlets have it
              - anything else (analysis, research, business news): once CONFIRM_OTHER outlets have it
+             - crypto, AI and frontier-tech stories (non-security lanes that post to General) need CONFIRM_BIG
+               outlets whatever the headline says: only industry-shaking news is carried by that many
 
 Env: TELEGRAM_BOT_TOKEN, TARGET_CHAT_ID (the group), OWNER_CHAT_ID (optional: broken-feed reports),
      LOOP_SECONDS (>0 = run forever, checking every N seconds), CROSSPOST_TOPICS (default "security,crypto,ai,frontier"),
@@ -95,6 +97,7 @@ BLOCK_FILE = Path(os.environ.get("BLOCK_FILE", "blocklist.txt"))
 EVENTS_FILE = Path(os.environ.get("EVENTS_FILE", "events.txt"))
 CONFIRM_EVENT = int(os.environ.get("CONFIRM_EVENT", "2"))  # outlets needed: incident, unlisted source
 CONFIRM_OTHER = int(os.environ.get("CONFIRM_OTHER", "3"))  # outlets needed: not an incident
+CONFIRM_BIG = int(os.environ.get("CONFIRM_BIG", "4"))  # outlets needed: any non-security lane that posts to General
 
 ATOM = "{http://www.w3.org/2005/Atom}"
 DC = "{http://purl.org/dc/elements/1.1/}"
@@ -592,11 +595,15 @@ def run_once():
     def postable(lane):  # a topic with no thread only posts if crossposted
         return bool(topics[lane][0] or lane in CROSSPOST)
 
-    def need(i):  # how many outlets must report a story before it posts
+    def need(i, lane):  # how many outlets must report a story before it posts
         if not incident(i["head"]):
-            return CONFIRM_OTHER
-        listed = next((k for suffix, k in kinds if i["dom"].endswith(suffix)), None)
-        return 1 if listed and listed not in ("Company", "Research", "Database") else CONFIRM_EVENT
+            n = CONFIRM_OTHER
+        else:
+            listed = next((k for suffix, k in kinds if i["dom"].endswith(suffix)), None)
+            n = 1 if listed and listed not in ("Company", "Research", "Database") else CONFIRM_EVENT
+        # Security is the focus, so one good report is enough. Anything else that posts to General
+        # (crypto, AI, frontier tech) has to be industry-shaking: many outlets carrying it within hours.
+        return max(n, CONFIRM_BIG) if lane in CROSSPOST and lane != "security" else n
 
     # Steps 1-5: fresh, new, seeded, noise, lane.
     fresh = []
@@ -661,12 +668,12 @@ def run_once():
                             summary=i["summary"] or best["summary"])
                 best["priority"] = best["priority"] or any(k in i["text"] for k in priority)
                 dbg(f"moved to {lane[:4]}", i)
-                best["need"] = min(best.get("need", 99), need(i))
+                best["need"] = min(best.get("need", 99), need(i, best["lane"]))
                 if len(best["members"]) < 4:
                     best["members"].append([" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))])
                     vecs[id(best)].append(v)
                 continue
-            best["need"] = min(best.get("need", 99), need(i))  # an incident report can make it post now
+            best["need"] = min(best.get("need", 99), need(i, best["lane"]))  # an incident report can make it post now
             if len(best["members"]) < 4:  # a story is matched against its first few reports only
                 best["members"].append([" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))])
                 vecs[id(best)].append(v)
@@ -679,7 +686,7 @@ def run_once():
             continue
         s = {"id": key(i["uid"]), "ts": now, "item_ts": i["ts"] or now, "lane": lane, "title": i["head"],
              "summary": i["summary"], "lead": [i["dom"], i["link"]], "outlets": [okey], "also": [], "msgs": [],
-             "priority": any(k in i["text"] for k in priority), "post": not silent or bool(cut), "need": need(i), "names": sorted(names(i)),
+             "priority": any(k in i["text"] for k in priority), "post": not silent or bool(cut), "need": need(i, lane), "names": sorted(names(i)),
              "members": [[" ".join(sorted(i["tt"])), " ".join(sorted(i["xt"]))]]}
         if silent and cut:
             s["cov"] = 1

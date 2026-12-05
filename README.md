@@ -36,6 +36,7 @@ Each post is minimal: title, short summary, domain, source type, and link. The s
 | `OWNER_CHAT_ID` | Your private chat ID. Receives broken-feed reports and holds the check-in used by the backup |
 | `LOOP_SECONDS` | Run forever, checking every N seconds (minimum 30). Leave unset to run once |
 | `CROSSPOST_TOPICS` | Topics that also post to General (default `security,crypto,ai,frontier`) |
+| `CONFIRM_BIG` | Outlets that must carry a crypto, AI, or frontier story before it posts (default 4). Security stories need only one good report |
 | `MAX_AGE_HOURS` | Ignore items older than this (default 12) |
 | `DRY_RUN=1` | Print instead of posting |
 | `DEBUG=1` | Explain why each item was or was not posted |
@@ -64,7 +65,7 @@ Run the script as a service on any small always-on machine so it restarts if it 
 Everything is a plain-text file with the format explained at the top of each file:
 
 - `feeds.txt`: feed sources and whether each is a dedicated (`all`) or mixed (`filter`) source.
-- `topics.txt`: topic names, optional Telegram thread IDs, and keywords. A topic with no thread ID only posts if it is listed in `CROSSPOST_TOPICS`, in which case it posts to General. Security is the primary focus. Crypto, AI, and frontier tech (quantum, neurotech, robotics) follow the same rule: only real events and market-moving news. The broad `tech` topic is held until it has its own thread.
+- `topics.txt`: topic names, optional Telegram thread IDs, and keywords. A topic with no thread ID only posts if it is listed in `CROSSPOST_TOPICS`, in which case it posts to General. Security is the primary focus. Crypto, AI, and frontier tech (quantum, neurotech, robotics) post only when `CONFIRM_BIG` outlets (default 4) carry the story, so only industry-shaking news gets through. The broad `tech` topic is held until it has its own thread.
 - `sources.txt`: the kind of source for each domain.
 - `events.txt`: headline words that mean something just happened.
 - `priority.txt`: keywords for big stories.
