@@ -70,6 +70,7 @@ Everything is a plain-text file with the format explained at the top of each fil
 - `events.txt`: headline words that mean something just happened.
 - `priority.txt`: keywords for big stories.
 - `blocklist.txt`: content and outlets to drop.
+- `drama.txt`: phrases that drop corporate drama and market chatter from crypto, AI, and frontier-tech stories only. Security stories are never filtered by it.
 
 ## Security
 

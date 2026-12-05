@@ -94,6 +94,7 @@ SOURCES_FILE = Path(os.environ.get("SOURCES_FILE", "sources.txt"))
 TOPICS_FILE = Path(os.environ.get("TOPICS_FILE", "topics.txt"))
 PRIORITY_FILE = Path(os.environ.get("PRIORITY_FILE", "priority.txt"))
 BLOCK_FILE = Path(os.environ.get("BLOCK_FILE", "blocklist.txt"))
+DRAMA_FILE = Path(os.environ.get("DRAMA_FILE", "drama.txt"))  # dropped from non-security lanes only
 EVENTS_FILE = Path(os.environ.get("EVENTS_FILE", "events.txt"))
 CONFIRM_EVENT = int(os.environ.get("CONFIRM_EVENT", "2"))  # outlets needed: incident, unlisted source
 CONFIRM_OTHER = int(os.environ.get("CONFIRM_OTHER", "3"))  # outlets needed: not an incident
@@ -492,6 +493,7 @@ def run_once():
     is_domain = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$").match
     block_domains = [b for b in blocked if is_domain(b)]
     blocked = [b for b in blocked if not is_domain(b)]
+    drama = [b.lower() for b in lines(DRAMA_FILE)] if DRAMA_FILE.exists() else []
     priority = [k.lower() for k in lines(PRIORITY_FILE)] if PRIORITY_FILE.exists() else []
     events = keyword_re([w.strip().lower() for l in lines(EVENTS_FILE) for w in l.split(",") if w.strip()]
                         ) if EVENTS_FILE.exists() else None
@@ -623,6 +625,9 @@ def run_once():
             dbg("noise   ", i)  # 4.
             continue
         lane = route(feed, i)  # 5.
+        if lane in CROSSPOST and lane != "security" and any(b in hay for b in drama):
+            dbg("drama   ", i)  # crypto, AI and frontier lanes: no corporate drama or market chatter
+            continue
         if lane:
             fresh.append((i["ts"] or now, silent, lane, i))
         else:

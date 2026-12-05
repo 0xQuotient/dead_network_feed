@@ -1,0 +1,46 @@
+# Dropped from crypto, AI and frontier-tech stories only (security is never filtered by this file).
+# The goal: industry-shaking news, not corporate drama or routine business and market chatter.
+# One phrase per line, matched anywhere in the title, link or category (case-insensitive), like blocklist.txt.
+# Be specific: a short word matches inside longer ones. Add a line when something petty gets through.
+
+# people moves and boardroom drama
+steps down
+step down
+stepping down
+resigns
+resigned
+resignation
+ousted
+ousts
+fired
+boardroom
+power struggle
+feud
+slams
+takes aim at
+poaches
+poached
+appoints
+names new
+hires former
+joins as
+
+# money chatter and analysis
+earnings
+quarterly results
+price target
+analyst
+valuation
+funding round
+raises $
+buy the dip
+should you buy
+stock pick
+price prediction
+price analysis
+technical analysis
+memecoin
+airdrop
+etf inflows
+etf outflows
+whale
