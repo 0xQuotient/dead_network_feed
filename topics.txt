@@ -10,4 +10,5 @@
 security | | cyber*, hack*, breach*, ransomware*, malware*, phishing, exploit*, vulnerab*, zero-day*, 0-day*, cve-*, spyware*, botnet*, ddos, data leak*, stolen data, credential*, password*, encrypt*, cryptograph*, infosec*, intrusion*, threat actor*, backdoor*, trojan*, infostealer*, stealer*, social engineering, security incident*, security flaw*, security bug*, patched, patches, patching, patch tuesday, cisa
 crypto | | bitcoin*, ethereum*, crypto, cryptocurrenc*, defi, wallet*, stablecoin*, sec, etf*, exchange*, token*, blockchain*
 ai | | openai, anthropic, nvidia, llm*, chatgpt, gemini, ai model*, chip*, gpu*, export control*
+frontier | | quantum*, neuralink, neurotech*, brain-computer*, brain computer*, bci, humanoid*, robotaxi*, fusion energy, fusion reactor*, superconduct*, crispr, gene edit*
 tech | | apple, google, microsoft, meta, linux, open source, startup*, semiconductor*, cloud

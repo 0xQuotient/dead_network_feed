@@ -27,5 +27,8 @@ outage*, disrupt*, offline, shut down, shuts down, knocked out
 arrest*, charged, indicted, extradited, seized, seizes, seizure*, takedown*, taken down, dismantle*
 sanction*, banned, bans, ban on
 
-# market shocks (crypto lane, once its topic is set up)
+# market shocks (crypto and frontier lanes)
 crash*, plunge*, tumble*, sell-off, liquidation*, depeg*, collapse*
+
+# deals and rules that move markets (AI, crypto, frontier tech)
+acquires, acquisition*, merger*, billion, trillion, ipo, antitrust, export control*, tariff*, approves, all-time high, layoffs, halts

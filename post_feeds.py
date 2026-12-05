@@ -19,7 +19,7 @@ The filter, in the order run_once() applies it:
              - anything else (analysis, research, business news): once CONFIRM_OTHER outlets have it
 
 Env: TELEGRAM_BOT_TOKEN, TARGET_CHAT_ID (the group), OWNER_CHAT_ID (optional: broken-feed reports),
-     LOOP_SECONDS (>0 = run forever, checking every N seconds), CROSSPOST_TOPICS (default "security"),
+     LOOP_SECONDS (>0 = run forever, checking every N seconds), CROSSPOST_TOPICS (default "security,crypto,ai,frontier"),
      MAX_AGE_HOURS (default 12),
      DRY_RUN=1 (print instead of posting), DEBUG=1 (explain each decision),
      FALLBACK=1 (backup copy: does nothing while the always-on bot checks in; after 15 quiet minutes
@@ -84,7 +84,7 @@ FALLBACK = os.environ.get("FALLBACK") == "1"  # GitHub backup: only runs when th
 HEARTBEAT_EVERY, HEARTBEAT_STALE = 60, 900   # always-on bot checks in every minute; quiet 15 min = down
 BACKUP_LANG = "eo"  # the backup's own check-in lives in a separate command list (unused language: Esperanto)
 LAST_STAMP = 0
-CROSSPOST = {t.strip() for t in os.environ.get("CROSSPOST_TOPICS", "security").split(",") if t.strip()}
+CROSSPOST = {t.strip() for t in os.environ.get("CROSSPOST_TOPICS", "security,crypto,ai,frontier").split(",") if t.strip()}
 
 FEEDS_FILE = Path(os.environ.get("FEEDS_FILE", "feeds.txt"))
 SEEN_FILE = Path(os.environ.get("SEEN_FILE", "seen.json"))

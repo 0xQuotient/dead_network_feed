@@ -60,6 +60,7 @@ ai | filter | https://blog.google/technology/ai/rss/
 ai | filter | https://huggingface.co/blog/feed.xml
 ai | filter | https://www.technologyreview.com/feed/
 ai | filter | https://news.google.com/rss/search?q=openai+OR+anthropic+OR+nvidia+OR+%22AI+model%22+when:1d&hl=en&gl=US&ceid=US:en
+frontier | filter | https://news.google.com/rss/search?q=quantum+OR+neuralink+OR+%22brain-computer+interface%22+OR+humanoid+OR+robotaxi+OR+%22fusion+energy%22+when:1d&hl=en&gl=US&ceid=US:en
 
 # ---- tech ----
 tech | filter | https://techcrunch.com/feed/
