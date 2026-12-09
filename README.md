@@ -72,7 +72,8 @@ Everything is a plain-text file with the format explained at the top of each fil
 ## Security
 
 - The bot token never appears in logs.
-- Headlines are escaped before posting, and feed responses are limited in size and time.
+- Headlines are escaped before posting. Feed responses are limited in size, and a site still busy after 5 minutes is skipped until it answers.
+- Every feed item is checked once, on arrival: a readable link, length limits, no far-future dates, at most 500 items per feed. Only Google News may name an item's publisher, and one feed counts as one outlet toward confirmation.
 - Feeds are fetched over HTTPS, and redirects down to plain HTTP are refused.
 - The workflow has read-only access to the repository, and its actions are pinned to exact commits.
 - Never commit tokens. They belong in environment variables or repository secrets.

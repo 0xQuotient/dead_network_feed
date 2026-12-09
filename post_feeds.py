@@ -31,13 +31,13 @@ import json
 import math
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -70,6 +70,8 @@ TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TARGET = os.environ.get("TARGET_CHAT_ID", "").strip()
 OWNER = os.environ.get("OWNER_CHAT_ID", "").strip()
 MAX_BYTES, MAX_SECONDS = 5_000_000, 60  # per response: a broken or hostile site can't exhaust memory or hang
+MAX_ITEMS = 500     # per feed; a feed listing its whole history keeps its newest (OpenAI's lists 1,400+)
+FETCH_LIMIT = 300   # seconds a check waits for one site; a site still busy is skipped until it answers
 
 
 def safe(e):
@@ -125,8 +127,9 @@ def parse_time(s):
     return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp()
 
 
-def parse(xml_bytes):
-    """Items as dicts: uid, title, link, desc, cats, ts (publish time or None), site (publisher URL)."""
+def parse(xml_bytes, google=False):
+    """Items as dicts: uid, title, link, desc, cats, ts (publish time or None), site (publisher URL).
+    Everything a feed says is checked here, once, so the rest of the bot can rely on it."""
     root = ET.fromstring(xml_bytes)
     out = []
     for it in root.iter("item"):  # RSS
@@ -136,7 +139,9 @@ def parse(xml_bytes):
                     "desc": it.findtext("description") or "",
                     "cats": " ".join(c.text or "" for c in it.findall("category")),
                     "ts": parse_time(it.findtext("pubDate") or it.findtext(DC + "date")),
-                    "site": src.get("url", "") if src is not None else ""})
+                    # only Google News names the publisher; from any other feed, a <source> could put
+                    # cisa.gov on top of a link to anywhere
+                    "site": src.get("url", "") if src is not None and google else ""})
     for en in root.iter(ATOM + "entry"):  # Atom
         links = en.findall(ATOM + "link")
         link = next((l.get("href", "") for l in links if l.get("rel", "alternate") == "alternate"),
@@ -147,7 +152,20 @@ def parse(xml_bytes):
                     "cats": " ".join(c.get("term", "") for c in en.findall(ATOM + "category")),
                     "ts": parse_time(en.findtext(ATOM + "published") or en.findtext(ATOM + "updated")),
                     "site": ""})
-    return [i for i in out if i["uid"] and i["link"].lower().startswith(("https://", "http://"))]
+    soon, keep = time.time() + 86400, []
+    for i in out:
+        # A web link with a readable host (one bad link used to stop every check), at most 2,000 characters;
+        # a title at most 1,000; a date over a day ahead counts as none (it would be remembered forever).
+        if not (i["uid"] and i["link"].lower().startswith(("https://", "http://")) and len(i["link"]) <= 2000
+                and host(i["link"]) and domain_of(i)):
+            continue
+        i["title"] = i["title"][:1000]
+        if i["ts"] and i["ts"] > soon:
+            i["ts"] = None
+        keep.append(i)
+    if len(keep) > MAX_ITEMS:  # a huge feed: an archive, or a flood that would slow every check
+        keep = sorted(keep, key=lambda i: i["ts"] or 0, reverse=True)[:MAX_ITEMS]
+    return keep
 
 
 class HttpsOnlyRedirects(urllib.request.HTTPRedirectHandler):
@@ -192,7 +210,7 @@ def fetch(url):
         headers["If-Modified-Since"] = c["lm"]
     try:
         body, h = http(urllib.request.Request(url, headers=headers), timeout=20)
-        items = parse(body)
+        items = parse(body, urllib.parse.urlparse(url).hostname == "news.google.com")
         CACHE[url] = {"etag": h.get("ETag", ""), "lm": h.get("Last-Modified", ""), "items": items, "at": time.time()}
         return items
     except urllib.error.HTTPError as e:
@@ -202,13 +220,19 @@ def fetch(url):
         raise
 
 
+BUSY = {}  # site -> the thread fetching it; a stuck site is skipped until that thread ends
+
+
 def fetch_all(feeds):
-    """Different sites in parallel; feeds on the same site one after another (Google rate-limits)."""
+    """Different sites in parallel; feeds on the same site one after another (Google rate-limits).
+    A site still busy after FETCH_LIMIT counts as failing and is skipped until that fetch ends, so a
+    stalled or trickling site can't hold up the other sites, the check, or the next check."""
     groups = defaultdict(list)
     for f in feeds:
         groups[urllib.parse.urlparse(f[2]).netloc].append(f)
+    done, started = {}, []
 
-    def run_group(fs):
+    def run_group(site, fs):
         out = []
         for k, f in enumerate(fs):
             if k and urllib.parse.urlparse(f[2]).netloc in SLOW_HOSTS:
@@ -217,10 +241,18 @@ def fetch_all(feeds):
                 out.append((f, fetch(f[2]), None))
             except Exception as e:  # one bad feed shouldn't stop the rest
                 out.append((f, [], e))
-        return out
+        done[site] = out
 
-    with ThreadPoolExecutor(max_workers=16) as ex:
-        return [r for rs in ex.map(run_group, groups.values()) for r in rs]
+    for site, fs in groups.items():
+        if not (site in BUSY and BUSY[site].is_alive()):
+            BUSY[site] = threading.Thread(target=run_group, args=(site, fs), daemon=True)
+            BUSY[site].start()
+            started.append(BUSY[site])
+    end = time.monotonic() + FETCH_LIMIT
+    for t in started:
+        t.join(max(0, end - time.monotonic()))
+    late = TimeoutError(f"no answer within {FETCH_LIMIT} s; skipped until it answers")
+    return [r for site, fs in groups.items() for r in done.get(site) or [(f, [], late) for f in fs]]
 
 
 # ---------- config files ----------
@@ -268,9 +300,18 @@ def load_kinds():
 # ---------- text ----------
 
 def clean(s):
-    s = html.unescape(re.sub(r"<[^>]+>", " ", s or ""))
-    s = re.sub(r"The post .*? appeared first on .*", " ", s)  # WordPress boilerplate
-    return re.sub(r"\s+", " ", s).strip()
+    # Same result as before, but fast on hostile text: the old version rescanned the rest of the text from
+    # every "<" after the last ">" and from every "The post " (a 200 KB summary took 15+ seconds).
+    s = s or ""
+    k = s.rfind(">") + 1  # a "<" after the last ">" can't start a tag
+    s = html.unescape(re.sub(r"<[^>]+>", " ", s[:k]) + s[k:])
+    return re.sub(r"\s+", " ", "\n".join(map(boilerplate, s.split("\n")))).strip()
+
+
+def boilerplate(line):
+    """WordPress's 'The post X appeared first on Y' and the rest of its line, removed."""
+    i = line.find("The post ")
+    return line[:i] + " " if i != -1 and line.find(" appeared first on ", i + 9) != -1 else line
 
 
 def tokens(text):
@@ -289,9 +330,24 @@ def headline(item):
     return t.rsplit(" - ", 1)[0].strip() if "news.google.com" in item["link"] and " - " in t else t
 
 
+def host(url):
+    """The site a URL really goes to, without www.: 'reuters.com@evil.example' goes to evil.example.
+    Look-alike letters (Cyrillic е in rеuters.com) show as xn--. "" if Python can't read it."""
+    try:
+        return (urllib.parse.urlparse(url).hostname or "").rstrip(".").encode("idna").decode().removeprefix("www.")
+    except (ValueError, UnicodeError):
+        return ""
+
+
 def domain_of(item):
     """The publisher's domain, e.g. 'reuters.com' (Google News items carry it in <source url>)."""
-    return urllib.parse.urlparse(item["site"] or item["link"]).netloc.lower().removeprefix("www.")
+    return host(item["site"] or item["link"])
+
+
+def in_domain(domain, suffix):
+    """A sources.txt entry covers its own site and subdomains: 'notreuters.com' is not 'reuters.com'."""
+    s = suffix.lstrip(".")
+    return domain == s or domain.endswith("." + s)
 
 
 def outlet_key(domain):
@@ -304,7 +360,7 @@ def outlet_key(domain):
 
 def source_kind(domain, kinds):
     """Government, Wire, Trade Press... from sources.txt (domain suffix), default News Outlet."""
-    return next((k for suffix, k in kinds if domain.endswith(suffix)), "News Outlet")
+    return next((k for suffix, k in kinds if in_domain(domain, suffix)), "News Outlet")
 
 
 LANE_ICON = {"security": "🛡", "crypto": "🪙", "ai": "🤖", "tech": "💻"}
@@ -511,9 +567,13 @@ def run_once():
         fails.pop(url, None)
         if url not in seeded:
             new_feeds.add(url)
+        # One feed is one witness: its items count as its main outlet whatever sites they link to, so a
+        # hostile feed can't list five outlets to fake confirmation. Google News items name their own.
+        own = Counter(outlet_key(domain_of(i)) for i in items if not i["site"]).most_common(1)
         for i in items:
             i["head"] = headline(i)
             i["dom"] = domain_of(i)
+            i["okey"] = own[0][0] if own and not i["site"] else outlet_key(i["dom"])
             desc = "" if "news.google.com" in i["link"] else " ".join(clean(i["desc"]).split()[:40])
             head_words = tokens(i["head"])
             i["words"] = head_words | tokens(desc)  # for the topic models
@@ -595,7 +655,7 @@ def run_once():
     def need(i):  # how many outlets must report a story before it posts
         if not incident(i["head"]):
             return CONFIRM_OTHER
-        listed = next((k for suffix, k in kinds if i["dom"].endswith(suffix)), None)
+        listed = next((k for suffix, k in kinds if in_domain(i["dom"], suffix)), None)
         return 1 if listed and listed not in ("Company", "Research", "Database") else CONFIRM_EVENT
 
     # Steps 1-5: fresh, new, seeded, noise, lane.
@@ -603,7 +663,7 @@ def run_once():
     for feed, i in rows:
         if i["ts"] is not None and now - i["ts"] > MAX_AGE:
             continue  # 1. old news, or a feed listing its whole history
-        keys = [key("i" + i["uid"]), key("t" + outlet_key(i["dom"]) + "|" + re.sub(r"[^a-z0-9]+", " ", i["head"].lower()))]
+        keys = [key("i" + i["uid"]), key("t" + i["okey"] + "|" + re.sub(r"[^a-z0-9]+", " ", i["head"].lower()))]
         if any(k in seen for k in keys):
             continue  # 2. already handled, maybe through another feed
         for k in keys:  # remember it until it would be too old to post anyway (+1 day margin)
@@ -626,7 +686,7 @@ def run_once():
     vecs = {id(s): [vec(set(mt.split()), set(mx.split())) for mt, mx in s["members"]] for s in stories}
     changed = set()  # posted stories that gained another outlet this check (their post gets edited)
     for ts, silent, lane, i in sorted(fresh, key=lambda x: x[0]):
-        okey = outlet_key(i["dom"])
+        okey = i["okey"]
         v = vec(i["tt"], i["xt"])
         best, best_s = None, 0.0
         for s in stories:  # the single closest story (never chain stories together: that hides news)
