@@ -1,6 +1,6 @@
 # Dead Network
 
-A Telegram network for hacking, cybersecurity and tech news. A bot posts stories into the group as they break.
+A Telegram network for hacking, cybersecurity and tech news. A bot finds new stories from news feeds and posts them to the group.
 
 **[Join Dead Network](https://t.me/+vVQ3aZlj93I0NjMx)**
 
