@@ -1,85 +1,20 @@
 # Dead Network
 
-A Telegram bot that watches RSS and Atom feeds for cybersecurity, crypto, AI, and tech news, and posts each story to a Telegram group as it breaks. One Python file, standard library only, no dependencies.
+A Telegram network for hacking, cybersecurity and tech news. A bot posts stories into the group as they break.
 
-## How it runs
+**[Join Dead Network](https://t.me/+vVQ3aZlj93I0NjMx)**
 
-- **Primary:** an always-on copy on a small cloud VM. It checks every feed every 30 seconds (`LOOP_SECONDS=30`, the minimum) and only makes outbound connections. It reads no messages from the group.
-- **Backup:** a GitHub Actions workflow (`.github/workflows/feed.yml`) that an outside scheduler starts every 5 minutes, because GitHub's own timer rarely fires for this repo. Its first step checks whether the VM has checked in during the last 15 minutes. If it has, the run ends in seconds. If not, the backup posts, skipping what the VM already covered, and the VM does the same for the backup when it returns.
-- **Check-in:** each copy leaves the time of its last check as a `/status` command description on the bot, scoped to the owner's private chat. This is how the two copies know about each other, so `OWNER_CHAT_ID` is needed for the backup to work.
-- **Memory:** a `seen.json` file records what has been handled. On the VM it lives on disk. In the backup it is kept in GitHub's cache between runs.
+## How it works
 
-## What gets posted
+1. **Watch:** the bot checks 62 news feeds every 30 seconds, from security trade press and wire services to government sources.
+2. **Filter:** it keeps only fresh stories and drops opinion, sponsored posts, deals, reviews and roundups.
+3. **Sort:** each story goes to a topic (security, crypto, AI, tech).
+4. **Group:** coverage of the same story from different outlets is grouped together. Later reports are added to the first post under "Also reported by" instead of being posted again.
+5. **Confirm:** an incident from a listed source posts right away. Most other stories wait until more than one outlet reports them.
+6. **Post:** each post is minimal: title, short summary, domain, source type and link. The source type (Government, Wire, Trade Press and so on) says what kind of source it is and never rates it.
 
-Each new item passes these steps in order:
+The bot only makes outgoing connections. It never reads messages in the group, so nobody can send it commands.
 
-1. **Fresh:** published within the last 12 hours (`MAX_AGE_HOURS`).
-2. **New:** not already handled, including the same headline from the same outlet via another feed.
-3. **Seeded:** the first time a feed works, its items are recorded, not posted.
-4. **Not noise:** opinion, sponsored content, deals, reviews, podcasts, roundups, and blocked outlets are dropped (`blocklist.txt`).
-5. **Topic:** the first topic in `topics.txt` that accepts it. Topics learn the wording of their dedicated feeds, with keywords as backup.
-6. **First report only:** later reports of the same story are edited into the original post under "Also reported by", so they send no new notification.
-7. **Matters:** an incident headline (`events.txt`) from a listed source posts right away. From an unlisted source it waits for 2 outlets. Anything else waits for 3.
+## Code
 
-Each post is minimal: title, short summary, domain, source type, and link. The source type (Government, Wire, Trade Press, and so on) describes the kind of source and never rates it. Big stories listed in `priority.txt` are also posted to General and pinged to the owner.
-
-## Setup
-
-1. Create a bot with [@BotFather](https://t.me/BotFather).
-2. Add the bot to your Telegram group. It needs no admin rights to post, so give it none.
-3. Set the environment variables:
-
-| Variable | Description |
-|---|---|
-| `TELEGRAM_BOT_TOKEN` | Bot API token |
-| `TARGET_CHAT_ID` | Destination group ID |
-| `OWNER_CHAT_ID` | Your private chat ID. Receives broken-feed reports and holds the check-in used by the backup |
-| `LOOP_SECONDS` | Run forever, checking every N seconds (minimum 30). Leave unset to run once |
-| `MAX_AGE_HOURS` | Ignore items older than this (default 12) |
-| `DRY_RUN=1` | Print instead of posting |
-| `DEBUG=1` | Explain why each item was or was not posted |
-
-4. Edit the configuration files (below).
-5. Run once to test, then keep it running:
-
-```bash
-DRY_RUN=1 python3 post_feeds.py        # test without posting
-LOOP_SECONDS=30 python3 post_feeds.py  # always-on
-```
-
-The first run records each feed's current items without posting them, so the group is not flooded.
-
-### Always-on copy
-
-Run the script as a service on any small always-on machine so it restarts if it crashes, with the environment variables above and `LOOP_SECONDS=30`.
-
-### Backup copy
-
-1. Add `TELEGRAM_BOT_TOKEN`, `TARGET_CHAT_ID`, and `OWNER_CHAT_ID` as repository secrets.
-2. Have an outside scheduler start the `feed` workflow every 5 minutes through GitHub's API, using a fine-grained token limited to this repository with Actions read and write.
-
-## Configuration
-
-Everything is a plain-text file with the format explained at the top of each file:
-
-- `feeds.txt`: feed sources and whether each is a dedicated (`all`) or mixed (`filter`) source.
-- `topics.txt`: topic names, optional Telegram thread IDs, and keywords. A topic with no thread ID posts nothing yet, and security stories still go to General.
-- `sources.txt`: the kind of source for each domain.
-- `events.txt`: headline words that mean something just happened.
-- `priority.txt`: keywords for big stories.
-- `blocklist.txt`: content and outlets to drop.
-
-## Security
-
-- The bot token never appears in logs.
-- Headlines are escaped before posting. Feed responses are limited in size, and a site still busy after 5 minutes is skipped until it answers.
-- Every feed item is checked once, on arrival: a readable link, length limits, no far-future dates, at most 500 items per feed. Only Google News may name an item's publisher, and one feed counts as one outlet toward confirmation.
-- Feeds are fetched over HTTPS, and redirects down to plain HTTP are refused.
-- The workflow has read-only access to the repository, and its actions are pinned to exact commits.
-- Never commit tokens. They belong in environment variables or repository secrets.
-
-## Requirements
-
-- Python 3.12+
-- A Telegram bot token
-- A Telegram group with the bot added
+One Python file, standard library only, no dependencies. The feed list, topics and filters are plain text files next to it.
