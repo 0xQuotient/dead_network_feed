@@ -1,4 +1,4 @@
-# Dead Network Feed Bot
+# Dead Network
 
 A Telegram bot that watches RSS and Atom feeds for cybersecurity, crypto, AI, and tech news, and posts each story to a Telegram group as it breaks. One Python file, standard library only, no dependencies.
 
