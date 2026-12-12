@@ -97,6 +97,7 @@ BLOCK_FILE = Path(os.environ.get("BLOCK_FILE", "blocklist.txt"))
 EVENTS_FILE = Path(os.environ.get("EVENTS_FILE", "events.txt"))
 CONFIRM_EVENT = int(os.environ.get("CONFIRM_EVENT", "2"))  # outlets needed: incident, unlisted source
 CONFIRM_OTHER = int(os.environ.get("CONFIRM_OTHER", "3"))  # outlets needed: not an incident
+ALLOWLIST = os.environ.get("ALLOWLIST", "1") != "0"  # link firewall: only sites in sources.txt can post (0 = off)
 
 ATOM = "{http://www.w3.org/2005/Atom}"
 DC = "{http://purl.org/dc/elements/1.1/}"
@@ -363,6 +364,20 @@ def source_kind(domain, kinds):
     return next((k for suffix, k in kinds if in_domain(domain, suffix)), "News Outlet")
 
 
+UNLISTED = set()  # unlisted sites already named in the log (each once per run)
+
+
+def allowed(domain, kinds):
+    """The link firewall: a story's link must go to a site listed in sources.txt (or a subdomain of one).
+    Anything else is dropped before it can post, however many feeds repeat it."""
+    if any(in_domain(domain, suffix) for suffix, _ in kinds):
+        return True
+    if domain not in UNLISTED:
+        UNLISTED.add(domain)
+        print(f"not in sources.txt, skipped: {domain}")
+    return False
+
+
 LANE_ICON = {"security": "🛡", "crypto": "🪙", "ai": "🤖", "tech": "💻"}
 
 
@@ -567,6 +582,8 @@ def run_once():
         fails.pop(url, None)
         if url not in seeded:
             new_feeds.add(url)
+        if ALLOWLIST:
+            items = [i for i in items if allowed(domain_of(i), kinds)]
         # One feed is one witness: its items count as its main outlet whatever sites they link to, so a
         # hostile feed can't list five outlets to fake confirmation. Google News items name their own.
         own = Counter(outlet_key(domain_of(i)) for i in items if not i["site"]).most_common(1)
