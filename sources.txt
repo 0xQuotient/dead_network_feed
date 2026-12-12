@@ -2,6 +2,8 @@
 # Anything not listed shows as "News Outlet". This describes the KIND of source. It does not rate it,
 # but listing matters: an incident headline from a listed source (not Company/Research/Database)
 # posts right away; from an unlisted one it waits for a second outlet (see events.txt).
+# This file is also the link firewall: a story whose link goes to a site not listed here never posts
+# (the log names each skipped site once). ALLOWLIST=0 turns the firewall off.
 # Types: Government, Wire, Trade Press, Company, Independent, Research, Database, News Outlet
 
 # Government: primary/official records
@@ -52,6 +54,8 @@ abc.net.au | News Outlet
 theglobeandmail.com | News Outlet
 timesofisrael.com | News Outlet
 kyivindependent.com | News Outlet
+marketwatch.com | News Outlet
+technologyreview.com | News Outlet
 
 # Trade Press: publications serving one industry (security, crypto)
 bleepingcomputer.com | Trade Press
@@ -85,6 +89,7 @@ secnews.gr | Trade Press
 esecurityplanet.com | Trade Press
 teiss.co.uk | Trade Press
 securityboulevard.com | Trade Press
+risky.biz | Trade Press
 
 # Independent: individual or small independent reporters
 krebsonsecurity.com | Independent
